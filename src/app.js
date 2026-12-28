@@ -374,40 +374,7 @@ const ICON_SHORT_LABELS = {
   清除草稿: "清除"
 };
 
-const OFFICIAL_CATALOG = [
-  {
-    id: "ustc-gaoxin-3d",
-    name: "中国科学技术大学高新校区 3D",
-    version: "2026-06-17",
-    sizeLabel: "约 71MB",
-    description: "含高新校区 3D 底图和结构图。",
-    packageUrl: "https://github.com/kw66/campus-memoir/releases/download/maps-20260617/ustc-gaoxin-3d.campus-memoir.json"
-  },
-  {
-    id: "ustc-east-3d",
-    name: "中国科学技术大学东校区 3D",
-    version: "2026-06-17",
-    sizeLabel: "约 112MB",
-    description: "含东校区 3D 底图和结构图。",
-    packageUrl: "https://github.com/kw66/campus-memoir/releases/download/maps-20260617/ustc-east-3d.campus-memoir.json"
-  },
-  {
-    id: "ustc-west-3d",
-    name: "中国科学技术大学西校区 3D",
-    version: "2026-06-17",
-    sizeLabel: "约 92MB",
-    description: "含西校区 3D 底图和结构图。",
-    packageUrl: "https://github.com/kw66/campus-memoir/releases/download/maps-20260617/ustc-west-3d.campus-memoir.json"
-  },
-  {
-    id: "ustc-central-3d",
-    name: "中国科学技术大学中校区 3D",
-    version: "2026-06-17",
-    sizeLabel: "约 20MB",
-    description: "含中校区 3D 底图和结构图。",
-    packageUrl: "https://github.com/kw66/campus-memoir/releases/download/maps-20260617/ustc-central-3d.campus-memoir.json"
-  }
-];
+const OFFICIAL_CATALOG = [];
 
 const DOWNLOAD_CONNECT_TIMEOUT_MS = 12000;
 
