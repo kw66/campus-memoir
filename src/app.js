@@ -4,7 +4,7 @@ const CURRENT_SCHOOL_KEY = "campus-memoir-current-school-id";
 const STATS_VISITOR_KEY = "campus-memoir-stats-visitor";
 const STATS_LAST_UV_DATE_KEY = "campus-memoir-stats-last-uv-date";
 const DB_NAME = "campus-memoir-local-db";
-const DB_VERSION = 5;
+const DB_VERSION = 6;
 const MAP_IMAGE_STORE = "mapImages";
 const EDIT_DATA_STORE = "mapEditData";
 const PEOPLE_DATA_STORE = "peopleData";
@@ -147,6 +147,11 @@ const DEFAULT_GAME_DATA = {
     y: 0,
     radius: DEFAULT_PLAYER_RADIUS,
     walkSpeed: DEFAULT_WALK_SPEED,
+    riding: false,
+    transport: "scooter",
+    fullBody: false,
+    look: 0,
+    usePortrait: true,
     portrait: null
   },
   settings: {
@@ -171,27 +176,6 @@ const DEFAULT_GAME_DATA = {
   buildings: {}
 };
 
-const VENUE_TYPES = [
-  "寝室",
-  "实验室",
-  "办公室",
-  "篮球场",
-  "羽毛球场",
-  "网球场",
-  "乒乓球场",
-  "台球场",
-  "溜冰场",
-  "游泳池",
-  "自习室",
-  "食堂窗口",
-  "超市",
-  "足球场",
-  "跑道",
-  "健身房",
-  "教室",
-  "自定义"
-];
-
 const VENUE_TYPE_RULES = {
   寝室: { personLabel: "舍友", itemLabel: "交通工具" },
   实验室: { personLabel: "同门", itemLabel: "工位" },
@@ -201,54 +185,9 @@ const VENUE_TYPE_RULES = {
   超市: { personLabel: "老师/同学", itemLabel: "货物" }
 };
 
-const PERSON_TYPES = ["老师", "同学", "舍友", "同门", "导师", "朋友", "恋人", "店员", "自己", "自定义"];
-const ITEM_TYPES = ["物品", "交通工具", "运动器材", "菜", "货物", "工位", "项目", "自定义"];
+const PERSON_TYPES = ["老师", "同学", "舍友", "同门", "导师", "朋友", "恋人", "店员", "社团同学", "图书志愿者", "讲解员", "队友", "自己", "自定义"];
+const ITEM_TYPES = ["物品", "纪念品", "交通工具", "运动器材", "菜", "货物", "工位", "电脑", "冰箱", "无人机模型", "项目", "自定义"];
 const INTERIOR_SPOT_KINDS = ["照片", "物品", "人物"];
-
-const BUILDING_CATEGORY_RULES = {
-  dormitory: {
-    label: "宿舍楼",
-    roomTypes: VENUE_TYPES,
-    personLabel: "舍友",
-    itemLabel: "交通工具"
-  },
-  lab: {
-    label: "实验楼",
-    roomTypes: VENUE_TYPES,
-    personLabel: "同学/老师",
-    itemLabel: "工位"
-  },
-  canteen: {
-    label: "食堂",
-    roomTypes: VENUE_TYPES,
-    personLabel: "联系人",
-    itemLabel: "菜品"
-  },
-  gym: {
-    label: "体育馆/健身房",
-    roomTypes: VENUE_TYPES,
-    personLabel: "同伴",
-    itemLabel: "项目"
-  },
-  market: {
-    label: "超市",
-    roomTypes: VENUE_TYPES,
-    personLabel: "店员/同学",
-    itemLabel: "商品"
-  },
-  office: {
-    label: "导师办公室",
-    roomTypes: VENUE_TYPES,
-    personLabel: "老师",
-    itemLabel: "物品"
-  },
-  other: {
-    label: "普通建筑",
-    roomTypes: VENUE_TYPES,
-    personLabel: "人物",
-    itemLabel: "项目"
-  }
-};
 
 const BASE_EDITOR_MODES = ["crop", "rotate", "base", "color"];
 const STRUCTURE_EDITOR_MODES = ["structure", "structureDisplay"];
@@ -411,9 +350,9 @@ const state = {
   gameNotice: "",
   explorationCache: null,
   explorationDirty: true,
-  globalStats: { totalPv: 0, todayPv: 0, totalUv: 0, todayUv: 0 },
+  globalStats: null,
   globalStatsStatus: "正在读取校园足迹...",
-  gameInfoTab: "author",
+  gameInfoTab: "info",
   gameInfoScrollY: 0,
   downloadJobs: new Map(),
   album: {
@@ -475,7 +414,6 @@ const state = {
     anchor: null,
     moved: false
   },
-  gameTouchScroll: null,
   viewportHeightLock: { width: 0, orientation: "" },
   lastGamePointerClickHandledAt: 0,
   editorEnabled: false,
@@ -692,21 +630,35 @@ void init();
 async function init() {
   decorateIconButtons();
   bindEvents();
+  bindStorageSafety();
+  bindCampusUI();
+  bindPocketCampus();
   updateAppViewportHeightVar();
   resizeCanvas();
   try {
     state.db = await openDatabase();
     await loadAlbumSettings();
-    state.schools = normalizeSchools(loadSchools());
-    saveSchools();
+    const journal = await getStoreValue(APP_SETTINGS_STORE, "restoreJournal");
+    state.schools = normalizeSchools(journal || loadSchools());
+    if (journal) await finishSchoolJournal();
     await migrateStoredEditData();
+    await refreshCheckpoints();
   } catch (error) {
     state.schools = normalizeSchools(loadSchools());
-    setFormError("本地图片存储初始化失败，暂时无法新建学校。");
+    localSave.error = "本地存储初始化失败，未写入任何修改";
+    showLocalSaveState();
     console.error(error);
   }
   state.selectedSchoolId = loadCurrentSchoolId(state.schools);
   await renderAll({ fit: true });
+  const start=new URL(location.href);
+  if(start.searchParams.get("cover")==="1"){
+    state.homeOpen=true;
+    updateCampusLayout();
+    start.searchParams.delete("cover");
+    try{history.replaceState(null,"",start.href);}catch{}
+  }
+  showLocalSaveState();
   void initGlobalStats();
   window.render_game_to_text = renderToText;
   window.advanceTime = async (ms = 16) => {
@@ -752,6 +704,9 @@ async function init() {
         };
         state.schools = [school];
         state.selectedSchoolId = id;
+        state.homeOpen = false;
+        updateCampusLayout();
+        resizeCanvas();
         state.editCache.set(id, createEmptyEditData());
         state.gameData = createEmptyGameData();
         state.gameCache.set(id, state.gameData);
@@ -834,6 +789,7 @@ async function init() {
         els.mapEmpty.hidden = true;
         els.missingMapActions.hidden = true;
         clearMoveTarget();
+        updateNearbyGameContext();
         fitImageToView();
         renderEditorState();
         renderGamePanel({ force: true });
@@ -892,7 +848,14 @@ function decorateButtonIcon(button, iconName, label) {
 
 function bindEvents() {
   els.schoolButton.addEventListener("click", () => {
-    openSchoolDialog();
+    if(campusBlueprint()===USTC_WORLD && !state.editorEnabled)return openShuttle();
+    openSchoolDialog(true);
+  });
+  byId("quickManage").addEventListener("click", () => {
+    setSchoolQuickView(false);
+    renderSchoolList();
+    renderSchoolDialogPanels();
+    els.closeDialogButton.focus({preventScroll:true});
   });
 
   els.gameInfoButton.addEventListener("click", () => {
@@ -909,12 +872,22 @@ function bindEvents() {
 
   for (const button of els.gameInfoTabs) {
     button.addEventListener("click", () => {
-      setGameInfoTab(button.dataset.gameInfoTab || "author");
+      setGameInfoTab(button.dataset.gameInfoTab || "info");
+    });
+    button.addEventListener("keydown", event => {
+      const tabs = Array.from(els.gameInfoTabs);
+      const index = tabs.indexOf(button);
+      const next = { ArrowLeft: index-1, ArrowRight: index+1, Home: 0, End: tabs.length-1 }[event.key];
+      if (next===undefined) return;
+      event.preventDefault();
+      const choice = tabs[wrapIndex(next,tabs.length)];
+      setGameInfoTab(choice.dataset.gameInfoTab);
+      choice.focus();
     });
   }
 
   window.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !els.gameInfoPanel.hidden) {
+    if (event.key === "Escape" && !els.gameInfoPanel.hidden && !document.querySelector("dialog[open]")) {
       toggleGameInfoPanel(false);
     }
   });
@@ -966,11 +939,11 @@ function bindEvents() {
   });
 
   els.bulkExportButton.addEventListener("click", () => {
-    void exportSelectedResources();
+    exportSelectedResources().catch(error => setFormError("导出失败，" + describeLibraryError(error)));
   });
 
   els.bulkDeleteButton.addEventListener("click", () => {
-    void deleteSelectedResources();
+    deleteSelectedResources().catch(error => setFormError("删除未完成，" + describeLibraryError(error)));
   });
 
   for (const input of els.resourceSelects) {
@@ -997,6 +970,9 @@ function bindEvents() {
   });
 
   els.mapPhotoButton.addEventListener("click", () => {
+    stopWalking();
+    setSheet("half");
+    if (state.freeView) { state.freeView = false; followPlayer(); }
     if (state.gameData.location.kind === "building") {
       addInteriorSpotToSelectedRoom();
     } else {
@@ -1011,7 +987,7 @@ function bindEvents() {
   });
   els.explorationProgress.addEventListener("click", () => {
     state.gameData.settings.showExplorationGrid = state.gameData.settings.showExplorationGrid !== true;
-    setGameNotice(state.gameData.settings.showExplorationGrid ? "已显示探索网格" : "已隐藏探索网格");
+    setGameNotice(state.gameData.settings.showExplorationGrid ? (campusBlueprint()?"走过、到访或打卡，都能点亮网格":"打卡或到访即可点亮网格") : "已隐藏探索网格");
     markGameDirty({ defer: true });
     renderGamePanel({ force: true });
     queueDraw();
@@ -1024,7 +1000,13 @@ function bindEvents() {
   });
 
   els.editorToggleButton.addEventListener("click", () => {
+    if (!canEditCampus || !state.mapImage || inputBlocked()) return;
+    if (hasEditorDraft() && !window.confirm("放弃还没保存的地图草稿并退出？")) return;
+    stopWalking();
+    setGameNotice("");
     state.editorEnabled = !state.editorEnabled;
+    state.freeView = false;
+    setSheet("half");
     const enteringEditor = state.editorEnabled;
     if (!state.editorEnabled) {
       state.activeTool = "pan";
@@ -1113,7 +1095,7 @@ function bindEvents() {
   });
 
   els.saveRotateButton.addEventListener("click", () => {
-    void saveRotationDraft();
+    void applyEditorSave(saveRotationDraft);
   });
   els.rotateAngleInput.addEventListener("input", () => {
     setRotationDraft(Number(els.rotateAngleInput.value));
@@ -1131,7 +1113,7 @@ function bindEvents() {
   });
 
   els.saveCropButton.addEventListener("click", () => {
-    void saveCropDraft();
+    void applyEditorSave(saveCropDraft);
   });
 
   for (const input of els.editorColorInputs) {
@@ -1155,6 +1137,7 @@ function bindEvents() {
     });
   }
   document.addEventListener("keydown", (event) => {
+    if (inputBlocked() || event.ctrlKey || event.metaKey || event.altKey) return;
     if (!isTextEditingTarget(event.target) && handleGameKeyDown(event)) return;
     if (!isTextEditingTarget(event.target) && event.key.toLowerCase() === "f") {
       event.preventDefault();
@@ -1174,7 +1157,7 @@ function bindEvents() {
     }
   });
   els.saveColorButton.addEventListener("click", () => {
-    void saveBaseDraft();
+    void applyEditorSave(saveBaseDraft);
   });
   els.undoColorButton.addEventListener("click", () => {
     undoBaseStep();
@@ -1201,7 +1184,7 @@ function bindEvents() {
     undoBaseStep();
   });
   els.saveBaseButton.addEventListener("click", () => {
-    void saveBaseDraft();
+    void applyEditorSave(saveBaseDraft);
   });
   els.brushSize.addEventListener("input", () => {
     state.brushSize = Number(els.brushSize.value);
@@ -1290,6 +1273,9 @@ function bindEvents() {
   bindSinglePhotoInput(els.personPhotoInput, setSelectedPersonPhoto);
   bindSinglePhotoInput(els.personCameraInput, setSelectedPersonPhoto);
 
+  // A stroke already ends in pointerup. Discard the extra synthetic click
+  // that some touch browsers deliver to the next control after a drag.
+  els.mapCanvas.addEventListener("touchstart", event => event.preventDefault(), {passive:false});
   els.mapCanvas.addEventListener("pointerdown", onPointerDown);
   els.mapCanvas.addEventListener("pointermove", onPointerMove);
   els.mapCanvas.addEventListener("pointerleave", onPointerLeave);
@@ -1298,16 +1284,9 @@ function bindEvents() {
   els.mapCanvas.addEventListener("click", onCanvasClick);
   els.mapCanvas.addEventListener("contextmenu", (event) => event.preventDefault());
   els.mapCanvas.addEventListener("wheel", onWheel, { passive: false });
-  els.mapCanvas.addEventListener("touchstart", onGameTouchStart, { passive: true });
-  els.mapCanvas.addEventListener("touchmove", onGameTouchMove, { passive: true });
-  els.mapCanvas.addEventListener("touchend", onGameTouchEnd, { passive: true });
-  els.mapCanvas.addEventListener("touchcancel", onGameTouchEnd, { passive: true });
   window.addEventListener("resize", () => {
     updateAppViewportHeightVar({ preserveMobileScrollHeight: true });
-    resizeCanvas();
-    if (state.editorEnabled) clampView();
-    else followPlayer();
-    queueDraw();
+    resizeScene();
   });
 }
 
@@ -1315,7 +1294,7 @@ function bindPhotoInput(input, handler) {
   input?.addEventListener("change", () => {
     const files = [...(input.files || [])];
     input.value = "";
-    if (files.length) void handler(files);
+    if (files.length) void importPhotos(files,handler);
   });
 }
 
@@ -1323,7 +1302,7 @@ function bindSinglePhotoInput(input, handler) {
   input?.addEventListener("change", () => {
     const file = input.files?.[0] || null;
     input.value = "";
-    if (file) void handler(file);
+    if (file) void importPhotos([file],handler);
   });
 }
 
@@ -1344,8 +1323,8 @@ async function saveSchoolFromForm({ enterAfterSave }) {
       saveSchools();
       renderSchoolList();
       renderSchoolDialogPanels();
-      if (state.selectedSchoolId === school.id) await renderAll({ fit: false });
-      if (enterAfterSave) enterSchool(school.id);
+      if (enterAfterSave) await enterSchool(school.id);
+      else if (state.selectedSchoolId === school.id) await renderAll({ fit: false });
     }
     return;
   }
@@ -1364,11 +1343,9 @@ async function saveSchoolFromForm({ enterAfterSave }) {
   setCreating(true);
   try {
     const id = createId("school");
-    const storedMapMeta = await putMapImage(id, mapFile);
-    const mapMeta = mergeMapMeta(state.formDraft.mapMeta, storedMapMeta || await createMapMetaFromFile(mapFile));
-    const mapImageUrl = URL.createObjectURL(mapFile);
-    state.objectUrls.add(mapImageUrl);
-    state.mapImageUrls.set(id, mapImageUrl);
+    const mapMeta = mergeMapMeta(state.formDraft.mapMeta, await createMapMetaFromFile(mapFile));
+    if (!mapMeta.width || !mapMeta.height) throw new Error("地图无法解码");
+    const mapBlob = new Blob([await mapFile.arrayBuffer()], {type:mapFile.type});
 
     const school = {
       id,
@@ -1382,14 +1359,7 @@ async function saveSchoolFromForm({ enterAfterSave }) {
       createdAt: new Date().toISOString()
     };
 
-    await putEditData(id, state.formDraft.editData || createEmptyEditData());
-    await putPeopleData(id, state.formDraft.peopleData || null);
-    await putExtraImages(id, state.formDraft.extraImages || []);
-    await putGameData(id, createEmptyGameData());
-    state.editCache.set(id, state.formDraft.editData || createEmptyEditData());
-    state.gameCache.set(id, createEmptyGameData());
-    state.schools.push(school);
-    saveSchools();
+    await insertSchool(school,mapBlob,state.formDraft.editData,createEmptyGameData(),state.formDraft.peopleData,state.formDraft.extraImages);
     resetFormDraft();
     clearFormNote();
     state.dialogSelection = { mode: "manage", schoolId: id };
@@ -1427,8 +1397,11 @@ async function reimportSelectedSchoolMap(file) {
 async function reimportMapForSchool(schoolId, file, options = {}) {
   const school = state.schools.find((item) => item.id === schoolId);
   if (!school || !state.db) return;
+  if (school.mapImageStored && (!window.confirm("替换当前底图？地图尺寸变化可能导致已有照片和建筑错位。") ||
+      !await protectProgress(schoolId, "替换地图", [MAP_IMAGE_STORE]))) return;
   if (options.stayInDialog) setBulkBusy(true);
   school.mapMeta = await putMapImage(school.id, file) || await createMapMetaFromFile(file);
+  school.editedBase=true;
   const existingUrl = state.mapImageUrls.get(school.id);
   if (existingUrl) URL.revokeObjectURL(existingUrl);
   const mapImageUrl = URL.createObjectURL(file);
@@ -1675,7 +1648,11 @@ async function exportSelectedResources() {
 
   clearFormNote();
   for (const key of keys) {
-    if (key === "school") await exportSchoolPackage(schoolId);
+    if (key === "school") {
+      if (allPhotos(await getGameData(schoolId)).some(p=>p.original) &&
+          !confirm("部分照片原图单独存放在资料库内，整校包只含对应预览。请同时保留资料库文件夹。继续导出？")) return;
+      await exportSchoolPackage(schoolId);
+    }
     if (key === "map") await exportMapImage(schoolId);
     if (key === "structure") await exportStructureData(schoolId);
     if (key === "extraImages") await exportExtraImages(schoolId);
@@ -1686,10 +1663,17 @@ async function exportSelectedResources() {
 async function deleteSelectedResources() {
   const keys = getSelectedResourceKeys();
   if (!keys.length) return;
+  const id = state.dialogSelection.schoolId;
+  const school = state.schools.find(s => s.id === id);
+  const whole = keys.includes("school");
+  const label = whole ? "整个校区和全部回忆" : keys.map(k => ({map:"地图",structure:"结构及关联资源",people:"人物关系",extraImages:"其他图片"})[k]).join("、");
+  if (!window.confirm("删除「" + (school?.name || "新建学校") + "」的" + label + "？资料库原文件不会删除。")) return;
+  if (id && !whole && !await protectProgress(id, "删除" + label, checkpointStores)) return;
   clearFormNote();
 
   if (keys.includes("school")) {
-    await deleteSelectedSchool();
+    try { await deleteSelectedSchool(); }
+    catch(error){setFormError("删除已取消。" + describeLibraryError(error));}
     return;
   }
   if (keys.includes("structure")) await deleteStructureResource();
@@ -1700,6 +1684,10 @@ async function deleteSelectedResources() {
 }
 
 async function downloadOfficialPackage(item) {
+  const local = installedCampus(item);
+  if (local) return enterSchool(local.id);
+  if (OFFICIAL_CATALOG.some(it => getDownloadJob(it.id)?.status === "running")) return;
+  if (!state.db) return setGameNotice("本地存储不可用，暂时无法下载地图");
   if (!item.packageUrl) {
     setFormError("暂未配置下载地址。");
     return;
@@ -1733,7 +1721,8 @@ async function downloadOfficialPackage(item) {
     const file = new File([blob], `${safeFileName(item.name)}.campus-memoir.json`, {
       type: blob.type || "application/json"
     });
-    const importedSchool = await importSchoolPackageFile(file, { stayInDialog: true, keepDownloadPanel: true });
+    const importedSchool = await importSchoolPackageFile(file, { stayInDialog: true, keepDownloadPanel: true, officialId: item.id });
+    if (!importedSchool) throw new Error("地图包无法导入");
     const schoolName = importedSchool?.name || state.schools.find((school) => school.id === state.dialogSelection.schoolId)?.name || item.name;
     setDownloadJob(item.id, {
       status: "done",
@@ -1742,6 +1731,7 @@ async function downloadOfficialPackage(item) {
       total: blob.size,
       percent: 100
     });
+    await enterSchool(importedSchool.id);
     els.formNote.textContent = `已导入 ${schoolName}。`;
     els.formNote.classList.remove("error");
   } catch (error) {
@@ -1821,6 +1811,7 @@ function setDownloadJob(itemId, next) {
   const job = { ...previous, ...next, updatedAt: Date.now() };
   state.downloadJobs.set(itemId, job);
   renderDownloadJob(itemId);
+  updateHomeDownload(OFFICIAL_CATALOG.find(it => it.id === itemId));
   return job;
 }
 
@@ -1992,7 +1983,7 @@ function getCurrentFormMapMeta() {
 function loadSchools() {
   const current = readStoredSchoolList(STORAGE_KEY);
   const legacy = readStoredSchoolList(LEGACY_STORAGE_KEY);
-  if (hasUsableSchoolList(current)) return current;
+  if (current && (!current.length || hasUsableSchoolList(current))) return current;
   if (hasUsableSchoolList(legacy)) return legacy;
   return current || legacy || [];
 }
@@ -2034,6 +2025,10 @@ function normalizeSchools(schools) {
       extraImageCount: Number.isFinite(Number(school.extraImageCount)) ? Number(school.extraImageCount) : 0,
       peopleFileName: typeof school.peopleFileName === "string" ? school.peopleFileName : "",
       createdAt: typeof school.createdAt === "string" ? school.createdAt : new Date().toISOString(),
+      editedBase: school.editedBase===true,
+      artEdition: Number.isSafeInteger(school.artEdition)?school.artEdition:0,
+      layoutKey: typeof school.layoutKey==="string"?school.layoutKey:"",
+      officialId: typeof school.officialId === "string" ? school.officialId : "",
       libraryUpdatedAt: typeof school.libraryUpdatedAt === "string" ? school.libraryUpdatedAt : ""
     }));
 }
@@ -2120,14 +2115,26 @@ function readImageNaturalSize(file) {
 }
 
 function saveSchools() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state.schools));
+  try { saveSchoolMetadata(); }
+  catch (error) {
+    localSave.metadataRetry = true;
+    localSave.indexError = saveErrorMessage(error);
+    showLocalSaveState();
+    throw error;
+  }
   scheduleLibrarySync();
 }
 
 function scheduleLibrarySync(options = {}) {
-  if (state.album.suspendSync) return;
+  if (state.album.suspendSync || !state.album.autoReady) return;
   if (!state.album.enabled || !state.album.handle) return;
+  state.album.dirtySchools ||= new Set();
+  if (options.schoolId) state.album.dirtySchools.add(options.schoolId);
+  else if (!options.resume) {
+    for (const school of state.schools) state.album.dirtySchools.add(school.id);
+  }
   state.album.pendingSync = true;
+  if (state.album.syncRunning) return;
   window.clearTimeout(state.album.syncTimer);
   const delay = options.immediate ? 0 : LIBRARY_SYNC_DEBOUNCE_MS;
   state.album.syncTimer = window.setTimeout(() => {
@@ -2151,7 +2158,7 @@ function describeLibraryError(error) {
   if (name === "QuotaExceededError") return "浏览器或设备空间不足，无法写入资料库。";
   if (name === "SecurityError") return "浏览器阻止访问该资料库目录，请换一个普通文件夹。";
   if (name === "AbortError") return "资料库操作已取消。";
-  return `${name}: ${message}`.slice(0, 160);
+  return (name === "Error" ? message : `${name}: ${message}`).slice(0,160);
 }
 
 function clearLibrarySyncQueue() {
@@ -2160,129 +2167,8 @@ function clearLibrarySyncQueue() {
   state.album.pendingSync = false;
 }
 
-async function syncLibraryFromBrowser(options = {}) {
-  if (!state.album.supported) {
-    setLibrarySyncState("error", "当前浏览器不支持资料库。");
-    return;
-  }
-  clearLibrarySyncQueue();
-  const permission = await ensureAlbumPermission(state.album.handle);
-  state.album.permission = permission;
-  state.album.enabled = permission === "granted";
-  state.album.status = state.album.enabled ? "connected" : "needs-permission";
-  if (!state.album.enabled) {
-    setLibrarySyncState("error", "资料库需要重新授权。");
-    return;
-  }
-  if (state.album.syncRunning) {
-    state.album.pendingSync = true;
-    return;
-  }
-  state.album.syncRunning = true;
-  state.album.pendingSync = false;
-  setLibrarySyncState("syncing", "正在写入资料库...");
-  try {
-    const appDir = await getLibraryRootDirectory(state.album.handle);
-    const schools = normalizeSchools(state.schools);
-    for (const school of schools) await writeSchoolToLibrary(appDir, school);
-    state.schools = schools;
-    await writeJsonFileToDirectory(appDir, LIBRARY_INDEX_FILE, makeLibraryIndex(state.schools));
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state.schools));
-    setLibrarySyncState("synced", options.manual ? "已同步到资料库。" : "资料库已更新。");
-  } catch (error) {
-    console.warn("资料库同步失败:", error);
-    state.album.lastError = describeLibraryError(error);
-    setLibrarySyncState("error", `同步失败：${state.album.lastError}`);
-  } finally {
-    state.album.syncRunning = false;
-    if (state.album.pendingSync) scheduleLibrarySync({ immediate: true });
-  }
-}
-
-async function restoreSchoolsFromLibrary(options = {}) {
-  if (!state.album.handle) {
-    await chooseAlbumFolder();
-    return;
-  }
-  const permission = await ensureAlbumPermission(state.album.handle);
-  state.album.permission = permission;
-  state.album.enabled = permission === "granted";
-  state.album.status = state.album.enabled ? "connected" : "needs-permission";
-  if (!state.album.enabled) {
-    setLibrarySyncState("error", "资料库需要重新授权。");
-    return;
-  }
-  if (options.confirm && state.schools.length) {
-    const ok = window.confirm("从资料库恢复会用同 ID 的学校覆盖本机缓存，继续吗？");
-    if (!ok) return;
-  }
-  setLibrarySyncState("syncing", "正在从资料库恢复...");
-  try {
-    const appDir = await getLibraryRootDirectory(state.album.handle, { create: false });
-    const index = await readJsonFileFromDirectory(appDir, LIBRARY_INDEX_FILE);
-    if (!index || index.kind !== "campus-memoir-library") {
-      setLibrarySyncState("error", "资料库里还没有可恢复的索引。");
-      return;
-    }
-    let restored = 0;
-    state.album.suspendSync = true;
-    for (const entry of index.schools || []) {
-      const bundle = await readSchoolManifestFromLibrary(appDir, entry);
-      if (!bundle) continue;
-      const school = await importLibrarySchoolBundle(bundle, { overwrite: true });
-      if (school) restored += 1;
-    }
-    saveSchools();
-    state.album.suspendSync = false;
-    if (!state.selectedSchoolId || !state.schools.some((school) => school.id === state.selectedSchoolId)) {
-      state.selectedSchoolId = state.schools[0]?.id || null;
-      saveCurrentSchoolId(state.selectedSchoolId);
-    }
-    await renderAll({ fit: true });
-    renderSchoolDialogPanels();
-    clearLibrarySyncQueue();
-    setLibrarySyncState("synced", restored ? `已从资料库恢复 ${restored} 个校区。` : "资料库里没有校区。");
-  } catch (error) {
-    state.album.suspendSync = false;
-    console.warn("资料库恢复失败:", error);
-    state.album.lastError = describeLibraryError(error);
-    setLibrarySyncState("error", `恢复失败：${state.album.lastError}`);
-  }
-}
-
 async function restoreMissingSchoolsFromLibrary() {
-  if (!state.album.handle || !state.album.enabled) return 0;
-  try {
-    const appDir = await getLibraryRootDirectory(state.album.handle, { create: false });
-    const index = await readJsonFileFromDirectory(appDir, LIBRARY_INDEX_FILE);
-    if (!index || index.kind !== "campus-memoir-library") return 0;
-    let imported = 0;
-    state.album.suspendSync = true;
-    for (const entry of index.schools || []) {
-      const id = entry?.id || "";
-      if (id && state.schools.some((school) => school.id === id)) continue;
-      const bundle = await readSchoolManifestFromLibrary(appDir, entry);
-      const school = await importLibrarySchoolBundle(bundle, { overwrite: false });
-      if (school) imported += 1;
-    }
-    if (imported) {
-      saveSchools();
-      state.album.suspendSync = false;
-      renderSchoolDialogPanels();
-      if (!state.selectedSchoolId) {
-        state.selectedSchoolId = state.schools[0]?.id || null;
-        saveCurrentSchoolId(state.selectedSchoolId);
-        await renderAll({ fit: true });
-      }
-      clearLibrarySyncQueue();
-    }
-    state.album.suspendSync = false;
-    return imported;
-  } catch (error) {
-    state.album.suspendSync = false;
-    if (error?.name !== "NotFoundError") console.warn("资料库缺失学校恢复失败:", error);
-    return 0;
-  }
+  return restoreSchoolsFromLibrary({ onlyMissing: true, confirm: true });
 }
 
 async function toggleLibraryBrowser() {
@@ -2368,17 +2254,42 @@ async function walkDirectoryEntries(directory, basePath, entries, limit, depth) 
   }
 }
 
+function rememberTabSchool(id) {
+  try {
+    if (id) sessionStorage.setItem(CURRENT_SCHOOL_KEY,id);
+    else sessionStorage.removeItem(CURRENT_SCHOOL_KEY);
+  } catch { /* The shared last school is still usable. */ }
+}
+
 function loadCurrentSchoolId(schools) {
-  const id = localStorage.getItem(CURRENT_SCHOOL_KEY) || "";
-  return schools.some((school) => school.id === id) ? id : schools[0]?.id || null;
+  // A reload in the original tab must stay with the original save, even if
+  // another tab made its own fork or travelled to a different school.
+  let tab="",last="";
+  try { tab=sessionStorage.getItem(CURRENT_SCHOOL_KEY) || ""; } catch {}
+  try { last=localStorage.getItem(CURRENT_SCHOOL_KEY) || ""; } catch {}
+  const id=[tab,last].find(key=>schools.some(s=>s.id===key)) || schools[0]?.id || null;
+  rememberTabSchool(id);
+  return id;
 }
 
 function saveCurrentSchoolId(id) {
-  if (id) localStorage.setItem(CURRENT_SCHOOL_KEY, id);
-  else localStorage.removeItem(CURRENT_SCHOOL_KEY);
+  rememberTabSchool(id);
+  try {
+    if (id) localStorage.setItem(CURRENT_SCHOOL_KEY, id);
+    else localStorage.removeItem(CURRENT_SCHOOL_KEY);
+  } catch { setGameNotice("无法记住上次进入的校区"); }
 }
 
-function openSchoolDialog() {
+function setSchoolQuickView(quick) {
+  els.schoolDialog.classList.toggle("quick", quick);
+  byId("campusDialogTitle").textContent = quick ? "切换校园" : "我的校园";
+  byId("quickManage").hidden = !quick;
+}
+
+async function openSchoolDialog(quick = false) {
+  stopWalking();
+  if (!allowLeaveEditor() || !await flushProgress()) return;
+  setSchoolQuickView(quick && state.schools.length>0);
   state.dialogSelection = state.selectedSchoolId
     ? { mode: "manage", schoolId: state.selectedSchoolId }
     : { mode: "new", schoolId: null };
@@ -2412,11 +2323,16 @@ function chooseDownloadPanel() {
   renderSchoolDialogPanels();
 }
 
-function enterSchool(id) {
+async function enterSchool(id) {
+  if (!id || !state.schools.some(s => s.id === id) || !await flushProgress()) return;
+  stopWalking();
+  setGameNotice("");
+  state.editorEnabled = false;
+  resetTransientDrafts();
   state.selectedSchoolId = id;
   saveCurrentSchoolId(id);
   els.schoolDialog.close();
-  void renderAll({ fit: true });
+  await renderAll({ fit: true });
 }
 
 function getSelectedSchool() {
@@ -2433,10 +2349,32 @@ function getSelectedEditData() {
 }
 
 async function renderAll(options = {}) {
+  state.homeOpen = !getSelectedSchool();
+  waitingGuide=null;
+  indoorStage=null;
+  state.floorOverview=false;
+  state.freeView = false;
+  state.gamePanelKey = "";
+  state.gameCache.clear();
+  for (const id of state.mapImageUrls.keys()) if (id!==state.selectedSchoolId) forgetMapUrls(id);
   renderSchoolList();
   renderCurrentSchool();
-  await renderGameView(options);
+  releaseThumbnails();
+  updateCampusLayout();
+  resizeCanvas();
+  state.loadingSchool = true;
+  try { await renderGameView(options); }
+  catch (error) {
+    state.mapImage = null;
+    state.gameData = createEmptyGameData();
+    els.gamePanel.hidden = true;
+    els.mapEmpty.hidden = false;
+    els.mapEmpty.textContent = "载入未完成，原存档未覆盖。" + error.message;
+    els.missingMapActions.hidden = false;
+    setGameNotice("校区载入失败，请检查本机存档或从资料库恢复");
+  } finally { state.loadingSchool = false; }
   renderEditorState();
+  updateCampusLayout();
   queueDraw();
 }
 
@@ -2458,8 +2396,19 @@ function renderSchoolList() {
     button.draggable = true;
     button.dataset.schoolId = school.id;
     button.className = `school-card${school.id === state.dialogSelection.schoolId ? " active" : ""}`;
-    button.textContent = school.name;
-    button.addEventListener("click", () => chooseSchoolForManagement(school.id));
+    const campusIndex = OFFICIAL_CATALOG.findIndex(item => installedCampus(item)?.id===school.id);
+    const emblem = storyCampus(school)?campusVignette(storyCampus(school)):school.officialId==="pocket-v1" ? '<img class="stamp-art" src="./assets/stroll.svg" alt="">' :
+      campusIndex<0 ? ink("building") : campusStamp(campusIndex);
+    button.innerHTML = emblem +
+      "<span>"+escapeHtml(school.name)+"</span>";
+    button.setAttribute("aria-pressed", String(school.id===state.dialogSelection.schoolId));
+    const quick = els.schoolDialog.classList.contains("quick");
+    if (quick) button.draggable = false;
+    button.addEventListener("click", () => {
+      if (!els.schoolDialog.classList.contains("quick")) return chooseSchoolForManagement(school.id);
+      if (school.id===state.selectedSchoolId) els.schoolDialog.close();
+      else void enterSchool(school.id);
+    });
     button.addEventListener("dragstart", onSchoolDragStart);
     button.addEventListener("dragover", onSchoolDragOver);
     button.addEventListener("drop", onSchoolDrop);
@@ -2609,7 +2558,7 @@ function renderDownloadCatalog() {
     const text = document.createElement("div");
     text.className = "download-copy";
     const title = document.createElement("strong");
-    title.textContent = item.name;
+    title.textContent = item.name.replace("中国科学技术大学","");
     const meta = document.createElement("span");
     meta.textContent = `内置地图包 · ${item.version || "最新"} · ${item.sizeLabel || "文件大小未知"}`;
     const desc = document.createElement("span");
@@ -2621,7 +2570,8 @@ function renderDownloadCatalog() {
       <div class="download-progress-track" aria-hidden="true"><span style="width:${clamp(Number(job?.percent) || 0, 0, 100).toFixed(1)}%"></span></div>
       <span class="download-progress-text">${escapeHtml(getDownloadJobText(job))}</span>
     `;
-    text.append(title, meta, desc, progress);
+    text.append(title, meta, progress);
+    text.title = desc.textContent;
 
     const actions = document.createElement("div");
     actions.className = "download-actions";
@@ -2629,7 +2579,7 @@ function renderDownloadCatalog() {
     const button = document.createElement("button");
     button.className = "secondary-button";
     button.type = "button";
-    button.textContent = busy ? "下载中..." : job?.status === "done" ? "重新导入" : "下载并导入";
+    button.textContent = busy ? "下载中..." : installedCampus(item) ? "进入校园" : "下载并导入";
     button.disabled = busy;
     button.addEventListener("click", () => {
       void downloadOfficialPackage(item);
@@ -2645,6 +2595,7 @@ function renderDownloadCatalog() {
     });
 
     actions.append(button, fallback);
+    row.innerHTML = campusStamp(OFFICIAL_CATALOG.indexOf(item));
     row.append(text, actions);
     els.downloadList.append(row);
   }
@@ -2670,7 +2621,7 @@ function renderDownloadJob(itemId) {
   if (text) text.textContent = getDownloadJobText(job);
   if (buttons[0]) {
     buttons[0].disabled = busy;
-    buttons[0].textContent = busy ? "下载中..." : job?.status === "done" ? "重新导入" : "下载并导入";
+    buttons[0].textContent = busy ? "下载中..." : installedCampus(item) ? "进入校园" : "下载并导入";
   }
   if (buttons[1]) buttons[1].disabled = false;
 }
@@ -2718,6 +2669,7 @@ async function renderGameView(options = {}) {
   state.structureObjectListKey = "";
 
   if (!school) {
+    state.gameData = createEmptyGameData();
     els.panelKicker.textContent = "信息";
     els.infoTitle.textContent = "";
     els.infoBody.textContent = "";
@@ -2810,7 +2762,7 @@ function initializeGameForCurrentMap(options = {}) {
     markGameDirty({ defer: true });
     changed = true;
   }
-  if (!canPlayerMoveFreelyFrom(player)) {
+  if (!canPlayerMoveFreelyFrom(player) && !(campusWays() && canPlayerMoveTo(player))) {
     const walkable = findNearbyWalkablePoint(player, { requireFreedom: true })
       || findNearbyWalkablePoint(player)
       || { x: state.mapNaturalSize.width / 2, y: state.mapNaturalSize.height / 2 };
@@ -2827,7 +2779,8 @@ function initializeGameForCurrentMap(options = {}) {
 
 function setGameViewToDefaultFollow() {
   if (!state.mapImage) return;
-  const defaultScale = isCompactViewport() ? 0.5 : 1;
+  const defaultScale = storyCampus() && usesGameMap() ? (isCompactViewport() ? .62 : .92) :
+    usesGameMap() ? (isCompactViewport() ? .8 : 1.05) : (isCompactViewport() ? .5 : 1);
   state.view.scale = clamp(defaultScale, state.view.minScale, state.view.maxScale);
   followPlayer();
   updateZoomReadout();
@@ -2859,13 +2812,26 @@ function updateAppViewportHeightVar(options = {}) {
 }
 
 function followPlayer() {
-  if (!state.mapImage || state.editorEnabled) return;
+  if (!state.mapImage || state.editorEnabled || state.freeView) return;
   if (state.gameData.location.kind === "building") return;
   const { width, height } = state.canvasSize;
   const player = state.gameData.player;
   state.view.x = width / 2 - player.x * state.view.scale;
-  state.view.y = height / 2 - player.y * state.view.scale;
+  const atlas=campusBlueprint();
+  state.view.y = height * (atlas ? .56 : .5) - player.y * state.view.scale;
   clampView();
+  // Only the illustrated atlas has paper past its edges. While following,
+  // leave space for the rider, the zoom rail and the quick actions, even on
+  // the last road of the map. Free panning and editor bounds stay unchanged.
+  if(atlas){
+    const {scale}=state.view;
+    const sx=state.view.x+player.x*scale,sy=state.view.y+player.y*scale;
+    const head=studentScale(scale)*(riding()?87:70);
+    const top=Math.min(height*.56,head+84);
+    const bottom=height-Math.min(height*.36,94);
+    state.view.x+=clamp(sx,Math.min(width*.27,58),width-Math.min(width*.32,114))-sx;
+    state.view.y+=clamp(sy,top,bottom)-sy;
+  }
 }
 
 function startGameLoop() {
@@ -2876,6 +2842,12 @@ function startGameLoop() {
 }
 
 function clearMoveTarget() {
+  clearTravel();
+  state.seatReturn = null;
+  state.arrivalAction = null;
+  state.indoorPathFloor = null;
+  state.indoorDestinationKey = "";
+  state.destinationKey = "";
   state.moveTarget = null;
   state.moveTargetPath = [];
   state.moveTargetPathIndex = 0;
@@ -2893,7 +2865,14 @@ function setMoveTarget(target) {
     return;
   }
   const origin = getCurrentMovementPoint();
+  clearTravel();
+  state.seatReturn = null;
+  state.arrivalAction = null;
+  state.indoorPathFloor = null;
+  state.indoorDestinationKey = "";
+  waitingGuide=null;
   state.moveTarget = target;
+  state.walkRemaining = Math.max(6, distance(origin,target)/Math.max(1,state.gameData.player.walkSpeed*WALK_SPEED_FACTOR)*3+3);
   state.moveTargetPath = [];
   state.moveTargetPathIndex = 0;
   state.moveTargetBestDistance = distance(origin, target);
@@ -2957,9 +2936,10 @@ function gameLoop(now) {
   state.gameLoopFrameId = null;
   const dt = Math.min(0.05, Math.max(0, (now - (state.lastGameFrameTime || now)) / 1000));
   state.lastGameFrameTime = now;
-  if (!state.editorEnabled && state.mapImage) {
+  if (!state.editorEnabled && state.mapImage && !inputBlocked()) {
     const moved = updateGameMovement(dt);
-    if (moved || getMovementVector().x || getMovementVector().y || (state.moveTarget && !state.movementKeys.size)) {
+    // Replanning a route can already have scheduled the next frame.
+    if (!state.gameLoopRunning && (moved || getMovementVector().x || getMovementVector().y || (state.moveTarget && !state.movementKeys.size))) {
       state.gameLoopRunning = true;
       state.gameLoopFrameId = requestAnimationFrame(gameLoop);
     }
@@ -2976,14 +2956,36 @@ function updateGameMovement(dt) {
 }
 
 function updateGameMovementCore(dt) {
+  // The first animation frame after a dialog has zero elapsed time. Keep its path.
+  if (!(dt>0))return false;
   if (state.gameData.location.kind === "building") return updateInteriorMovement(dt);
   const autoMove = state.moveTarget && !state.movementKeys.size;
+  const destination = autoMove && state.destinationKey;
+  const arrival = autoMove && state.arrivalAction;
+  const returnCamera=autoMove&&guidedPath&&state.freeView;
   if (autoMove) {
+    state.walkRemaining -= dt;
+    if (state.walkRemaining<=0) {
+      clearMoveTarget();
+      setGameNotice("这条路暂时走不通，换个落脚点试试");
+      updateNearbyGameContext();
+      markGameDirty({defer:true, keepExplorationCache:true});
+      renderGamePanel();
+      queueDraw();
+      return false;
+    }
     state.moveTargetPathCooldownSeconds = Math.max(0, state.moveTargetPathCooldownSeconds - dt);
     advanceMoveTargetWaypoint();
   }
   if (state.moveTarget && !state.movementKeys.size && distance(state.gameData.player, state.moveTarget) <= MOVE_TARGET_STOP_DISTANCE) {
     clearMoveTarget();
+    if(returnCamera){state.freeView=false;followPlayer();}
+    updateNearbyGameContext();
+    if (destination) selectNearbyInteraction(destination);
+    renderGamePanel();
+    if(arrival)arrival();
+    queueDraw();
+    return false;
   }
   let vector = getMovementVector();
   if (!vector.x && !vector.y && state.moveTarget && !state.movementKeys.size && hasActiveMoveTargetPath()) {
@@ -2993,6 +2995,7 @@ function updateGameMovementCore(dt) {
   if (!vector.x && !vector.y && state.moveTarget && !state.movementKeys.size) {
     updateMoveTargetStuckWatch(dt);
     if (state.moveTargetStuckSeconds >= MOVE_TARGET_STUCK_SECONDS) {
+      setGameNotice("暂时绕不过去，换个落脚点试试");
       clearMoveTarget();
     }
     queueDraw();
@@ -3001,12 +3004,16 @@ function updateGameMovementCore(dt) {
   if (!vector.x && !vector.y) return false;
   const player = state.gameData.player;
   const previousPoint = { x: player.x, y: player.y };
-  const speed = (Number(player.walkSpeed) || DEFAULT_WALK_SPEED) * WALK_SPEED_FACTOR;
-  let next = resolvePlayerMove(player, vector, speed * dt);
+  const speed = (Number(player.walkSpeed) || DEFAULT_WALK_SPEED) * WALK_SPEED_FACTOR * (riding()?(player.transport==="bike"?1.38:1.83):1);
+  if (Math.abs(vector.x)>.1) state.faceDirection=Math.sign(vector.x);
+  const step=autoMove && state.moveTarget ? Math.min(speed*dt,distance(player,getActiveMoveTargetPoint())) : speed*dt;
+  const grid=campusWays();
+  const waypoint=autoMove&&grid&&getActiveMoveTargetPoint();
+  let next=waypoint && step>=distance(player,waypoint) ? waypoint : resolvePlayerMove(player,vector,step);
   if (!next && state.moveTarget && !state.movementKeys.size) {
-    next = resolveMoveTargetStep(player, speed * dt);
+    next = resolveMoveTargetStep(player, step);
   }
-  if (next && distance(player, next) < MOVE_APPLY_MIN_DISTANCE) next = null;
+  if (next && !waypoint && distance(player, next) < MOVE_APPLY_MIN_DISTANCE) next = null;
   if (!next) {
     if (state.moveTarget && !state.movementKeys.size) {
       if (hasActiveMoveTargetPath()) {
@@ -3037,6 +3044,7 @@ function updateGameMovementCore(dt) {
         return false;
       }
       if (state.moveTargetStuckSeconds >= MOVE_TARGET_STUCK_SECONDS) {
+        setGameNotice("暂时绕不过去，换个落脚点试试");
         clearMoveTarget();
       }
       queueDraw();
@@ -3044,12 +3052,14 @@ function updateGameMovementCore(dt) {
     return false;
   }
   markMapInteraction(90);
+  stepFigure(previousPoint,next);
   player.x = next.x;
   player.y = next.y;
-  let targetReached = false;
+  trackFootsteps();
+  let targetReached = false,arrived=false;
   if (state.moveTarget && !state.movementKeys.size && distance(player, state.moveTarget) <= MOVE_TARGET_STOP_DISTANCE) {
     clearMoveTarget();
-    targetReached = true;
+    targetReached = arrived = true;
   } else if (state.moveTarget && !state.movementKeys.size) {
     updateMoveTargetStuckWatch(dt);
     updateMoveTargetProgress(dt, previousPoint);
@@ -3057,21 +3067,31 @@ function updateGameMovementCore(dt) {
       tryBuildMoveTargetPath(player);
     }
     if (state.moveTarget && state.moveTargetStuckSeconds >= MOVE_TARGET_STUCK_SECONDS) {
+      setGameNotice("暂时绕不过去，换个落脚点试试");
       clearMoveTarget();
       targetReached = true;
     }
   }
   const contextChanged = updateNearbyGameContextIfNeeded({ force: targetReached });
+  if(targetReached && returnCamera)state.freeView=false;
   followPlayer();
   if (targetReached) {
+    if (destination && state.currentNearbyInteractionTargets.some(t=>t.key===destination)) {
+      if (state.selectedNearbyInteractionKey!==destination) selectNearbyInteraction(destination);
+      if (state.gameNotice.startsWith("前往")) setGameNotice("");
+      if (document.body.dataset.sheet==="mini") setSheet("half");
+    }
     markGameDirty({ defer: true, keepExplorationCache: true });
   }
   if (contextChanged || targetReached) renderGamePanel();
+  if(arrived && arrival)arrival();
   queueDraw();
   return true;
 }
 
 function updateInteriorMovement(dt) {
+  const floor=visibleFloor();
+  if(floor)return moveAroundFurniture(floor,dt);
   const building = getSelectedBuildingMemory();
   if (!building) return false;
   const player = getInteriorPlayer(building);
@@ -3081,11 +3101,22 @@ function updateInteriorMovement(dt) {
   const vector = getMovementVector();
   if (!vector.x && !vector.y) return false;
   const previous = { x: player.x, y: player.y };
+  if (Math.abs(vector.x)>.1) state.faceDirection=Math.sign(vector.x);
   const speed = (Number(state.gameData.player.walkSpeed) || DEFAULT_WALK_SPEED) * WALK_SPEED_FACTOR * INTERIOR_WALK_SPEED_FACTOR;
+  const focus=focusCell();
+  const sx=(focus?.width || INTERIOR_MAP_WIDTH)/INTERIOR_MAP_WIDTH;
+  const sy=(focus?.height || INTERIOR_MAP_HEIGHT)/INTERIOR_MAP_HEIGHT;
+  const maxStep=state.moveTarget&&!state.movementKeys.size?distance(player,state.moveTarget):Infinity;
+  const stride=Math.min(maxStep,speed*dt/Math.hypot(vector.x/sx,vector.y/sy));
   const target = clampInteriorPoint({
-    x: player.x + vector.x * speed * dt,
-    y: player.y + vector.y * speed * dt
+    x: player.x + vector.x * stride,
+    y: player.y + vector.y * stride
   });
+  if(focus){
+    target.x=clamp(target.x,focus.x+1,focus.x+focus.width-1);
+    target.y=clamp(target.y,focus.y+1,focus.y+focus.height-1);
+  }
+  stepFigure(previous,target);
   building.interiorPlayer = target;
   if (state.moveTarget && !state.movementKeys.size && distance(target, state.moveTarget) <= INTERIOR_MOVE_TARGET_STOP_DISTANCE) {
     clearMoveTarget();
@@ -3237,7 +3268,7 @@ function advanceMoveTargetWaypoint() {
   const player = state.gameData.player;
   while (state.moveTargetPathIndex < state.moveTargetPath.length) {
     const waypoint = state.moveTargetPath[state.moveTargetPathIndex];
-    if (distance(player, waypoint) > MOVE_TARGET_WAYPOINT_DISTANCE) break;
+    if (distance(player, waypoint) > (campusWays()?.cost ? .02 : MOVE_TARGET_WAYPOINT_DISTANCE)) break;
     state.moveTargetPathIndex += 1;
     state.moveTargetBestWaypointDistance = Infinity;
   }
@@ -3313,40 +3344,56 @@ function buildMoveTargetPath(origin, target) {
     return value;
   };
   if (!isCellWalkable(start) || !isCellWalkable(goal)) return null;
-  const queue = [start];
+  // A* with octile distance. Keep the old bounded search window and never
+  // cut through the corner of a blocked pair of cells.
+  const queue = [];
+  const costs = new Map([[startKey,0]]);
   const cameFrom = new Map([[startKey, ""]]);
-  let head = 0;
-  let foundKey = "";
-  while (head < queue.length) {
-    const current = queue[head++];
-    const currentKey = toKey(current);
-    if (currentKey === goalKey) {
-      foundKey = currentKey;
-      break;
+  const push = (cell,g) => {
+    const dx=Math.abs(goal.col-cell.col), dy=Math.abs(goal.row-cell.row);
+    const f=g+Math.max(dx,dy)+(Math.SQRT2-1)*Math.min(dx,dy);
+    let i=queue.length;
+    while(i>0) {
+      const parent=(i-1)>>1;
+      if(queue[parent].f<=f) break;
+      queue[i]=queue[parent];
+      i=parent;
     }
-    const neighbors = [
-      { col: current.col + 1, row: current.row },
-      { col: current.col - 1, row: current.row },
-      { col: current.col, row: current.row + 1 },
-      { col: current.col, row: current.row - 1 },
-      { col: current.col + 1, row: current.row + 1 },
-      { col: current.col - 1, row: current.row + 1 },
-      { col: current.col + 1, row: current.row - 1 },
-      { col: current.col - 1, row: current.row - 1 }
-    ].sort((a, b) => distance(cellCenter(a), target) - distance(cellCenter(b), target));
-    for (const neighbor of neighbors) {
-      const key = toKey(neighbor);
-      if (cameFrom.has(key) || !isCellWalkable(neighbor)) continue;
-      if (neighbor.col !== current.col && neighbor.row !== current.row) {
-        if (!isCellWalkable({ col: neighbor.col, row: current.row }) || !isCellWalkable({ col: current.col, row: neighbor.row })) continue;
+    queue[i]={cell,g,f};
+  };
+  const pop = () => {
+    const first=queue[0], last=queue.pop();
+    if (queue.length) {
+      let i=0;
+      while(i*2+1<queue.length) {
+        let child=i*2+1;
+        if (child+1<queue.length && queue[child+1].f < queue[child].f) child++;
+        if (queue[child].f>=last.f) break;
+        queue[i]=queue[child];
+        i=child;
       }
-      cameFrom.set(key, currentKey);
-      queue.push(neighbor);
-      if (key === goalKey) {
-        foundKey = key;
-        head = queue.length;
-        break;
-      }
+      queue[i]=last;
+    }
+    return first;
+  };
+  push(start,0);
+  let foundKey = "";
+  while (queue.length) {
+    const {cell:current,g}=pop();
+    const currentKey=toKey(current);
+    if (g!==costs.get(currentKey)) continue;
+    if (currentKey===goalKey) { foundKey=currentKey; break; }
+    for (let dx=-1; dx<=1;dx++) for(let dy=-1;dy<=1;dy++) {
+      if (!dx && !dy) continue;
+      const neighbor={col:current.col+dx,row:current.row+dy};
+      const key=toKey(neighbor);
+      const next=g+(dx && dy ? Math.SQRT2:1);
+      if (next >= (costs.get(key) ?? Infinity) || !isCellWalkable(neighbor)) continue;
+      if (dx && dy && (!isCellWalkable({col:neighbor.col,row:current.row}) ||
+          !isCellWalkable({col:current.col,row:neighbor.row}))) continue;
+      costs.set(key,next);
+      cameFrom.set(key,currentKey);
+      push(neighbor,next);
     }
   }
   if (!foundKey) return null;
@@ -3358,7 +3405,7 @@ function buildMoveTargetPath(origin, target) {
     key = cameFrom.get(key);
   }
   cells.reverse();
-  const points = simplifyMovePath(cells.map(cellCenter), origin);
+  const points = simplifyMovePath(cells.map((c,i)=>i===cells.length-1 ? target : cellCenter(c)), origin);
   if (!points.length || distance(points[points.length - 1], target) > MOVE_TARGET_STOP_DISTANCE) {
     points.push(target);
   } else {
@@ -3598,11 +3645,12 @@ function getMovementVector() {
 }
 
 function handleGameKeyDown(event) {
-  if (state.editorEnabled || !state.mapImage) return false;
+  if (state.editorEnabled || placing || !state.mapImage) return false;
   const code = event.code;
   if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "KeyA", "KeyD", "KeyW", "KeyS"].includes(code)) return false;
   event.preventDefault();
   clearMoveTarget();
+  state.freeView = false;
   state.movementKeys.add(code);
   startGameLoop();
   return true;
@@ -3612,6 +3660,11 @@ function handleGameKeyUp(event) {
   const code = event.code;
   if (!state.movementKeys.has(code)) return false;
   state.movementKeys.delete(code);
+  if (!state.movementKeys.size && state.mapImage && !state.editorEnabled) {
+    updateNearbyGameContext();
+    renderGamePanel();
+    markGameDirty({ defer:true, keepExplorationCache:true });
+  }
   return true;
 }
 
@@ -3628,6 +3681,8 @@ function canPlayerMoveTo(point) {
 }
 
 function canPlayerMoveToUncached(point) {
+  const ways=campusWays();
+  if(ways)return !!ways.cost[ways.at(point)];
   const touchesPriorityPath = isPlayerCircleTouchingPriorityPath(point);
   if (!isPointOnVisibleMap(point)) return false;
   const sample = samplePlayerCollisionAt(point);
@@ -4042,7 +4097,10 @@ function clearStructureBoundsCache() {
 }
 
 function markGameDirty(options = {}) {
+  if (!getSelectedSchool()) return;
   state.gameDirty = true;
+  localSave.revision++;
+  showLocalSaveState();
   if (!options.keepExplorationCache) clearExplorationCache();
   const school = getSelectedSchool();
   if (!school) return;
@@ -4057,11 +4115,8 @@ function markGameDirty(options = {}) {
   }, 450);
 }
 
-async function saveCurrentGameData() {
-  const school = getSelectedSchool();
-  if (!school || !state.gameDirty) return;
-  state.gameDirty = false;
-  await putGameData(school.id, state.gameData);
+function saveCurrentGameData() {
+  return queueGameSave();
 }
 
 function updateNearbyGameContextIfNeeded(options = {}) {
@@ -4099,7 +4154,9 @@ function updateNearbyGameContext() {
     if (building) {
       const spotTarget = state.currentInteriorInteractionTargets.find((target) => target.kind === "interiorSpot");
       if (spotTarget && state.defaultInteriorSpotInteractionKey !== spotTarget.key) {
-        state.selectedInteriorInteractionKey = spotTarget.key;
+        const resumeRoom=!state.selectedInteriorInteractionKey && state.gameData.location.focus==="venue"
+          && state.gameData.location.roomId===spotTarget.room.id;
+        state.selectedInteriorInteractionKey=resumeRoom?"venue:"+spotTarget.room.id:spotTarget.key;
         state.defaultInteriorSpotInteractionKey = spotTarget.key;
       } else if (!spotTarget) {
         state.defaultInteriorSpotInteractionKey = "";
@@ -4108,6 +4165,7 @@ function updateNearbyGameContext() {
         state.selectedInteriorInteractionKey = state.currentInteriorInteractionTargets[0]?.key || "";
       }
       const selectedInteriorTarget = getSelectedInteriorInteractionTarget();
+      state.gameData.location.focus=selectedInteriorTarget?.kind||"";
       if (selectedInteriorTarget?.kind === "interiorSpot") {
         state.gameData.selectedRoomId = selectedInteriorTarget.room.id;
         state.gameData.location.roomId = selectedInteriorTarget.room.id;
@@ -4167,6 +4225,7 @@ function updateNearbyGameContext() {
       state.selectedBuildingPhotoForEditId = "";
     }
   }
+  state.entranceState = structureTargets.map(t => getEntranceLinkCandidate(t.region).reason).join(",");
   if (selected?.kind === "structure") getOrCreateBuildingMemory(selected.id);
   return previousKey !== getNearbyContextKey();
 }
@@ -4182,7 +4241,8 @@ function getNearbyContextKey() {
     state.currentNearbyBuildingIds.join(","),
     state.selectedNearbyInteractionKey || "",
     state.gameData.selectedPhotoSpotId || "",
-    state.gameData.selectedBuildingId || ""
+    state.gameData.selectedBuildingId || "",
+    state.entranceState || ""
   ].join("|");
 }
 
@@ -4362,14 +4422,12 @@ function getPhotoDateLabel(photo) {
 
 function getIsoDateInputValue(raw) {
   if (!raw) return "";
-  const datePrefix = String(raw).match(/^(\d{4}-\d{2}-\d{2})/);
-  if (datePrefix) return datePrefix[1];
+  // Calendar dates entered by hand were historically encoded at noon UTC.
+  // Preserve them verbatim, but display automatic timestamps on the local day.
+  const literal=String(raw).match(/^(\d{4}-\d{2}-\d{2})(?:T12:00:00\.000Z)?$/);
+  if(literal)return literal[1];
   const date = new Date(raw);
-  if (!Number.isFinite(date.getTime())) return "";
-  const yyyy = date.getFullYear();
-  const mm = String(date.getMonth() + 1).padStart(2, "0");
-  const dd = String(date.getDate()).padStart(2, "0");
-  return `${yyyy}-${mm}-${dd}`;
+  return Number.isFinite(date.getTime()) ? getLocalDateKey(date) : "";
 }
 
 function dateInputValueToIso(dateValue, fallback = "") {
@@ -4446,6 +4504,7 @@ function getNearestPhotoSpotForMerge(point, radius = DEFAULT_PLAYER_RADIUS) {
 
 function getInteractionRadiusForStructure(region) {
   const type = region?.type || "custom";
+  if (campusBlueprint() && region.id?.startsWith("site-")) return type==="field"?38:32;
   if (type === "building") return 72;
   if (type === "field") return 96;
   if (type === "bridge" || type === "road") return 84;
@@ -4566,15 +4625,11 @@ function getSelectedInteriorSpot(room = getSelectedRoom()) {
 
 function getInteriorSpotDisplayName(spot, index = 0) {
   if (!spot) return "拍照点";
-  return spot.name || `${spot.kind || "拍照点"}${index + 1}`;
+  return spot.name || `${spot.kind==="照片"?"室内打卡":spot.kind || "拍照点"}${index + 1}`;
 }
 
 function getBuildingDisplayName(region, memory = null) {
   return memory?.customName || region?.name || "未命名建筑";
-}
-
-function getBuildingRule(memory = null) {
-  return BUILDING_CATEGORY_RULES[memory?.category] || BUILDING_CATEGORY_RULES.other;
 }
 
 function getVenueRule(room = null, building = null) {
@@ -4589,6 +4644,15 @@ function getVenueRule(room = null, building = null) {
 }
 
 function getRoomDisplayName(room) {
+  // Old court presets used the automatic name “跑道”. Correct that one
+  // display label only. The original name and type remain in room settings.
+  if(room?.type==="跑道" && /^跑道(?: \d+)?$/.test(room.name) && campusBlueprint()){
+    const owner=Object.values(state.gameData.buildings).find(b=>b.rooms.includes(room));
+    if(owner && ["basketball","badminton","tennis"].includes(campusCategory(owner))){
+      const name=room.name.replace("跑道",getBuildingRule(owner).rooms[0]);
+      return owner.rooms.some(r=>r!==room&&r.name===name)?name+" · 旧记录":name;
+    }
+  }
   return room?.name || room?.type || "场地";
 }
 
@@ -4617,13 +4681,9 @@ function getInteriorPlayer(building = getSelectedBuildingMemory()) {
   return building.interiorPlayer;
 }
 
-function getInteriorGridDimensions(count, aspect = state.canvasSize.width / Math.max(1, state.canvasSize.height)) {
-  if (count <= 1) return { cols: 1, rows: 1 };
-  if (count === 2) return aspect >= 1 ? { cols: 2, rows: 1 } : { cols: 1, rows: 2 };
-  if (count <= 4) return { cols: 2, rows: 2 };
-  const cols = Math.max(1, Math.ceil(Math.sqrt(count * Math.max(0.7, aspect))));
-  const rows = Math.max(1, Math.ceil(count / cols));
-  return { cols, rows };
+function getInteriorGridDimensions(count, savedColumns = 0) {
+  const cols = savedColumns || Math.ceil(Math.sqrt(count));
+  return { cols, rows: Math.ceil(count / cols) };
 }
 
 function getInteriorRoomLayout(building = getSelectedBuildingMemory()) {
@@ -4642,7 +4702,7 @@ function getInteriorRoomLayout(building = getSelectedBuildingMemory()) {
       height: INTERIOR_MAP_HEIGHT
     };
   }
-  const { cols, rows } = getInteriorGridDimensions(count);
+  const { cols, rows } = getInteriorGridDimensions(count,building?.floorColumns);
   const gap = rooms.length > 1 ? 10 : 0;
   const cellW = (INTERIOR_MAP_WIDTH - gap * (cols - 1)) / cols;
   const cellH = (INTERIOR_MAP_HEIGHT - gap * (rows - 1)) / rows;
@@ -4827,8 +4887,9 @@ function moveInteriorPlayerToRoom(roomId) {
   const cell = getInteriorRoomLayout(building).cells.find((entry) => entry.room.id === roomId);
   if (!cell) return;
   const player = getInteriorPlayer(building);
-  player.x = cell.x + cell.width / 2;
-  player.y = cell.y + cell.height / 2;
+  const landing=roomArrival(cell.room);
+  player.x = cell.x + cell.width * landing.x;
+  player.y = cell.y + cell.height * landing.y;
   state.gameData.selectedRoomId = roomId;
   state.gameData.location.roomId = roomId;
   state.gameData.selectedItemId = "";
@@ -4844,11 +4905,13 @@ function moveInteriorPlayerToRoom(roomId) {
 function getInteriorCanvasRect() {
   const width = Math.max(1, state.canvasSize.width);
   const height = Math.max(1, state.canvasSize.height);
-  const scaleX = width / INTERIOR_MAP_WIDTH;
-  const scaleY = height / INTERIOR_MAP_HEIGHT;
+  const cell=focusCell();
+  const scaleX = width / (cell?.width||INTERIOR_MAP_WIDTH);
+  const scaleY = height / (cell?.height||INTERIOR_MAP_HEIGHT);
   return {
-    x: 0,
-    y: 0,
+    x: cell?-cell.x*scaleX:0,
+    y: cell?-cell.y*scaleY:0,
+    cell,
     width,
     height,
     scale: Math.min(scaleX, scaleY),
@@ -4987,21 +5050,6 @@ function drawContainImage(ctx, image, x, y, width, height) {
   return true;
 }
 
-function getMapMarkerThumbnailSize(image, options = {}) {
-  const maxWidth = options.maxThumbWidth || 148;
-  const maxHeight = options.maxThumbHeight || 104;
-  const minWidth = options.minThumbWidth || 48;
-  const minHeight = options.minThumbHeight || 36;
-  const fallbackRatio = options.fallbackRatio || 4 / 3;
-  const naturalWidth = isPhotoImageReady(image) ? image.naturalWidth : fallbackRatio;
-  const naturalHeight = isPhotoImageReady(image) ? image.naturalHeight : 1;
-  const scale = Math.min(maxWidth / naturalWidth, maxHeight / naturalHeight);
-  return {
-    width: Math.max(minWidth, Math.round(naturalWidth * scale)),
-    height: Math.max(minHeight, Math.round(naturalHeight * scale))
-  };
-}
-
 function hasNearbyBlockingStructure(point) {
   const radius = getPlayerCollisionRadius(point);
   const visibleObjects = getVisibleStructureObjectIds();
@@ -5125,168 +5173,25 @@ function mergeBounds(a, b) {
   };
 }
 
-function getMapMarkerPhotoEntries(entity, options = {}) {
-  const photos = Array.isArray(entity?.photos) ? entity.photos : [];
-  return photos.map((photo, index) => ({
-    photo,
-    label: options.label || (index === 0 ? "" : String(index + 1)),
-    source: options.source || "photo"
-  }));
-}
-
-function getBuildingMapPhotoEntries(building) {
-  if (!building) return [];
-  for (const room of building.rooms || []) {
-    const photo = getFirstPhoto(room);
-    if (photo) return [{
-      photo,
-      label: getRoomDisplayName(room),
-      source: "room"
-    }];
-  }
-  const buildingPhoto = getFirstPhoto(building);
-  return buildingPhoto ? [{
-    photo: buildingPhoto,
-    label: "楼",
-    source: "building"
-  }] : [];
-}
-
-function getMapMarkerGalleryLayout(entries, options = {}) {
-  const count = entries.length;
-  if (!count) return { width: 0, height: 0, items: [] };
-  const scale = getMapMarkerPhotoScale(options);
-  const gap = Math.max(1, Math.round((options.gap || 5) * scale));
-  const hero = Boolean(options.hero) && count > 1;
-  const columns = options.columns || Math.min(count, count >= 4 ? 2 : count);
-  const itemMaxWidth = scaleMapMarkerPhotoSize(options.itemMaxWidth || (count === 1 ? 190 : count === 2 ? 138 : 118), scale);
-  const itemMaxHeight = scaleMapMarkerPhotoSize(options.itemMaxHeight || (count === 1 ? 140 : count === 2 ? 104 : 92), scale);
-  const items = entries.map((entry) => {
-    const image = getCachedPhotoImage(entry.photo);
-    return {
-      ...entry,
-      image,
-      size: getMapMarkerThumbnailSize(image, {
-        maxThumbWidth: itemMaxWidth,
-        maxThumbHeight: itemMaxHeight,
-        minThumbWidth: scaleMapMarkerPhotoSize(48, scale),
-        minThumbHeight: scaleMapMarkerPhotoSize(36, scale)
-      })
-    };
-  });
-  if (hero) {
-    const heroImage = items[0].image;
-    const heroSize = getMapMarkerThumbnailSize(heroImage, {
-      maxThumbWidth: scaleMapMarkerPhotoSize(options.heroMaxWidth || 260, scale),
-      maxThumbHeight: scaleMapMarkerPhotoSize(options.heroMaxHeight || 170, scale),
-      minThumbWidth: scaleMapMarkerPhotoSize(48, scale),
-      minThumbHeight: scaleMapMarkerPhotoSize(36, scale)
-    });
-    const restMaxWidth = scaleMapMarkerPhotoSize(options.restMaxWidth || 82, scale);
-    const restMaxHeight = scaleMapMarkerPhotoSize(options.restMaxHeight || 64, scale);
-    const restColumns = Math.min(options.restColumns || 3, items.length - 1);
-    items[0].size = heroSize;
-    for (let index = 1; index < items.length; index++) {
-      items[index].size = getMapMarkerThumbnailSize(items[index].image, {
-        maxThumbWidth: restMaxWidth,
-        maxThumbHeight: restMaxHeight,
-        minThumbWidth: scaleMapMarkerPhotoSize(48, scale),
-        minThumbHeight: scaleMapMarkerPhotoSize(36, scale)
-      });
-    }
-    const rows = [[items[0]]];
-    for (let index = 1; index < items.length; index += restColumns) {
-      rows.push(items.slice(index, index + restColumns));
-    }
-    const rowWidths = rows.map((row) => row.reduce((sum, item) => sum + item.size.width, 0) + gap * Math.max(0, row.length - 1));
-    const rowHeights = rows.map((row) => Math.max(...row.map((item) => item.size.height)));
-    return {
-      width: Math.max(...rowWidths),
-      height: rowHeights.reduce((sum, height) => sum + height, 0) + gap * Math.max(0, rows.length - 1),
-      gap,
-      rows
-    };
-  }
-  const rows = [];
-  for (let index = 0; index < items.length; index += columns) {
-    const rowItems = items.slice(index, index + columns);
-    rows.push(rowItems);
-  }
-  const rowWidths = rows.map((row) => row.reduce((sum, item) => sum + item.size.width, 0) + gap * Math.max(0, row.length - 1));
-  const rowHeights = rows.map((row) => Math.max(...row.map((item) => item.size.height)));
-  return {
-    width: Math.max(...rowWidths),
-    height: rowHeights.reduce((sum, height) => sum + height, 0) + gap * Math.max(0, rows.length - 1),
-    gap,
-    rows
-  };
-}
-
-function getMapMarkerPhotoScale(options = {}) {
-  if (options.scalePhotos === false) return 1;
-  return clamp(Number(state.view.scale) || 1, MAP_MARKER_PHOTO_MIN_SCALE, MAP_MARKER_PHOTO_MAX_SCALE);
-}
-
-function scaleMapMarkerPhotoSize(value, scale) {
-  return Math.max(1, Math.round(Number(value || 1) * scale));
-}
-
-function drawMapMarkerGallery(ctx, layout, centerX, topY, options = {}) {
-  if (!layout?.rows?.length) return;
-  const selected = Boolean(options.selected);
-  let y = topY;
-  for (const row of layout.rows) {
-    const rowWidth = row.reduce((sum, item) => sum + item.size.width, 0) + layout.gap * Math.max(0, row.length - 1);
-    const rowHeight = Math.max(...row.map((item) => item.size.height));
-    let x = centerX - rowWidth / 2;
-    for (const item of row) {
-      const drawY = y + (rowHeight - item.size.height) / 2;
-      ctx.save();
-      ctx.beginPath();
-      ctx.roundRect(x, drawY, item.size.width, item.size.height, 6);
-      ctx.clip();
-      ctx.fillStyle = "rgba(232, 225, 211, 0.92)";
-      ctx.fillRect(x, drawY, item.size.width, item.size.height);
-      drawContainImage(ctx, item.image, x, drawY, item.size.width, item.size.height);
-      ctx.restore();
-      ctx.strokeStyle = selected ? "rgba(255, 250, 240, 0.50)" : "rgba(31, 85, 78, 0.18)";
-      ctx.beginPath();
-      ctx.roundRect(x, drawY, item.size.width, item.size.height, 6);
-      ctx.stroke();
-      if (item.label && options.showLabels !== false) {
-        ctx.save();
-        ctx.fillStyle = "rgba(31, 85, 78, 0.82)";
-        ctx.font = "800 9px Microsoft YaHei, sans-serif";
-        ctx.textAlign = "left";
-        ctx.textBaseline = "bottom";
-        ctx.fillText(item.label, x + 4, drawY + item.size.height - 4, item.size.width - 8);
-        ctx.restore();
-      }
-      x += item.size.width + layout.gap;
-    }
-    y += rowHeight + layout.gap;
-  }
-}
-
-function getPhotoImageRatio(image, fallback = 1) {
-  return isPhotoImageReady(image) ? image.naturalWidth / image.naturalHeight : fallback;
-}
-
 function clearExplorationCache() {
   state.explorationCache = null;
   state.explorationDirty = true;
 }
 
 function updateExplorationProgressUi() {
-  if (!els.explorationProgress || els.explorationProgress.hidden) return;
+  if (!els.explorationProgress || !state.mapImage || state.editorEnabled) return;
   const progress = getExplorationProgress();
-  const percentText = `${Math.round(progress.percent)}%`;
+  const percentText = formatPercent(progress.percent);
+  byId("gridCount").textContent = progress.litCells + " / " + progress.totalCells + " 区";
   els.explorationProgressText.textContent = percentText;
   els.explorationProgressFill.style.width = `${clamp(progress.percent, 0, 100).toFixed(1)}%`;
-  els.explorationProgress.title = `探索 ${percentText}，已点亮 ${progress.litCells}/${progress.totalCells} 个区域`;
+  els.explorationProgress.title = `已点亮 ${progress.litCells}/${progress.totalCells} 个区域 · 点此${state.gameData.settings.showExplorationGrid?"隐藏":"查看"}网格`;
+  els.explorationProgress.setAttribute("aria-label",els.explorationProgress.title);
 }
 
 function formatPercent(value) {
+  if (value > 0 && value < 1) return "<1%";
+  if (value > 99 && value < 100) return "99%";
   return `${Math.round(clamp(Number(value) || 0, 0, 100))}%`;
 }
 
@@ -5308,7 +5213,7 @@ function getExplorationProgress() {
 
 function getMemoryStructureIds(editData) {
   return (editData?.structureRegions || [])
-    .filter((region) => region.visible !== false && isInteractiveStructureType(region.type || "custom"))
+    .filter((region) => region.visible !== false && isInteractiveStructureType(region.type || "custom") && canStructureUseEntrance(region.type))
     .map((region) => region.id)
     .filter(Boolean);
 }
@@ -5339,6 +5244,7 @@ function createExplorationCacheKey(school, editData, gameData) {
     state.mapNaturalSize.height,
     editData.cropPolygon?.length || 0,
     EXPLORATION_TRANSPARENT_SKIP_RATIO,
+    gameData.life?.walked.join("|") || "",
     structures,
     spots
   ].join(";");
@@ -5379,13 +5285,14 @@ function calculateExplorationProgress(editData, gameData) {
   }
 
   for (const spot of gameData.photoSpots || []) {
-    if (!hasLitPhotoSpotMemory(spot)) continue;
+    if (!hasLitPhotoSpotMemory(spot) || spot.x<0 || spot.y<0 || spot.x>=width || spot.y>=height) continue;
     const col = Math.floor(clamp(spot.x, 0, Math.max(0, width - 1)) / gridSize);
     const row = Math.floor(clamp(spot.y, 0, Math.max(0, height - 1)) / gridSize);
     const index = indexFor(clamp(col, 0, columns - 1), clamp(row, 0, rows - 1));
     if (cells[index].valid) cells[index].lit = true;
   }
 
+  markWalkedAreas(gameData,cells,columns,rows);
   let totalCells = 0;
   let litCells = 0;
   for (const cell of cells) {
@@ -5608,18 +5515,11 @@ function boundsOverlap(a, b) {
 }
 
 function hasLitBuildingMemory(building) {
-  if (!building) return false;
-  if (building.photos?.length) return true;
-  return (building.rooms || []).some((room) => {
-    if (room.photos?.length) return true;
-    const hasItemPhoto = (room.items || []).some((item) => item.photos?.length);
-    const hasPersonPhoto = (room.people || []).some((person) => Boolean(person.photo || person.portrait));
-    return hasItemPhoto || hasPersonPhoto;
-  });
+  return Boolean(building && (building.visitedAt || building.exteriorRecorded || building.rooms?.length || building.photos?.length));
 }
 
 function hasLitPhotoSpotMemory(spot) {
-  return Boolean(spot?.photos?.length);
+  return Boolean(spot?.id);
 }
 
 function showMapAnnotations() {
@@ -5658,23 +5558,39 @@ function renderGamePanel(options = {}) {
   els.currentSchool.hidden = false;
   els.explorationProgress.hidden = !visible || insideBuilding;
   renderCurrentSchool();
+  syncSceneControls();
   updateExplorationProgressUi();
   updateMapActionToggleStates();
+  byId("journeyButton").hidden=!visible;
   if (!visible) return;
   els.gamePanel.classList.toggle("inside-building", insideBuilding);
   els.panelHeader.hidden = true;
   els.infoBody.hidden = true;
+  if(guidedPath && state.moveTarget && !insideBuilding && guidedPath.game===state.gameData && guidedPath.length>330){
+    if(state.showingWalk!==guidedPath || options.force){
+      state.showingWalk=guidedPath;
+      state.gamePanelKey="";
+      memoryUI.panel="travelling";
+      memoryUI.album=null;
+      els.gamePanel.innerHTML=travelPage(guidedPath);
+      els.gamePanel.scrollTop=0;
+    }
+    return;
+  }
+  state.showingWalk=false;
   const selectedTarget = getSelectedNearbyInteractionTarget();
   const spot = selectedTarget?.kind === "photoSpot" ? state.gameData.photoSpots.find((item) => item.id === selectedTarget.id) || null : null;
   const building = getSelectedBuildingMemory();
   const region = getStructureRegionById(state.gameData.selectedBuildingId || state.gameData.location.buildingId);
   const room = getSelectedRoom();
+  els.mapPhotoButton.hidden=insideBuilding && !room;
   const item = getSelectedItem();
   const person = getSelectedPerson();
   const interiorTarget = getSelectedInteriorInteractionTarget();
   const interiorSpot = interiorTarget?.kind === "interiorSpot" ? interiorTarget.spot : getSelectedInteriorSpot(room);
   const key = JSON.stringify({
     location: state.gameData.location,
+    district: currentDistrict()?.key,
     spotId: spot?.id || "",
     spotPhotos: spot?.photos.length || 0,
     spotPhotoOrder: spot?.photos.map((photo) => photo.id).join(",") || "",
@@ -5720,49 +5636,13 @@ function renderGamePanel(options = {}) {
     chat: person?.chat.length || 0,
     playerPortrait: Boolean(state.gameData.player.portrait),
     nearbyBuildings: state.currentNearbyBuildingIds.join(","),
-    notice: state.gameNotice,
+    canLink: state.entranceState,
     panelMode: state.gameData.location.kind === "building" ? "building" : selectedTarget ? selectedTarget.kind : "empty"
   });
   if (!options.force && key === state.gamePanelKey && els.gamePanel.innerHTML.trim()) return;
   state.gamePanelKey = key;
-  if (state.gameData.location.kind === "building") {
-    els.gamePanel.innerHTML = renderInteriorInteractionPanelHtml(building, room, item, person);
-    return;
-  }
-  if (!selectedTarget) {
-    els.gamePanel.innerHTML = renderEmptyGamePanelHtml();
-    return;
-  }
-  els.gamePanel.innerHTML = renderNearbyInteractionPanelHtml(selectedTarget, spot, region, building);
-}
-
-function renderEmptyGamePanelHtml() {
-  const progress = getExplorationProgress();
-  const buildingStats = getSelectedSchoolMemoryStats();
-  const hasSchool = Boolean(getSelectedSchool());
-  const started = state.gameData.photoSpots.length > 0 || buildingStats.activeBuildingCount > 0;
-  return `
-    <section class="game-card guide-card">
-      <div class="guide-hero">
-        <strong>${started ? "继续整理校园回忆" : "从一个熟悉的地方开始"}</strong>
-        <span>${hasSchool ? "移动到宿舍、实验室、食堂或操场附近，把地图变成自己的相册。" : "先选择或构建你的校园。"}</span>
-      </div>
-      <div class="guide-stats">
-        <span>探索 ${formatPercent(progress.percent)}</span>
-        <span>建筑 ${buildingStats.activeBuildingCount}/${buildingStats.totalBuildingCount}</span>
-        <span>拍照点 ${state.gameData.photoSpots.length}</span>
-      </div>
-      <div class="guide-steps">
-        <div><b>1</b><span>移动到有回忆的位置，点击地图右上角相机按钮建立拍照点。</span></div>
-        <div><b>2</b><span>添加照片后，这个位置会点亮探索网格。</span></div>
-        <div><b>3</b><span>靠近建筑后可以命名、拍照、关联入口。</span></div>
-      </div>
-      <div class="rule-notes">
-        <strong>规则</strong>
-        <p>点击顶部探索条显示或隐藏网格。入口必须由有照片的拍照点激活。资料库可保存照片原图和游戏数据。</p>
-      </div>
-    </section>
-  `;
+  refreshJourneyBadge();
+  refreshMemoryPanel(selectedTarget,spot,region,building,room,item,person);
 }
 
 function getSelectedSchoolMemoryStats() {
@@ -5770,138 +5650,29 @@ function getSelectedSchoolMemoryStats() {
   const ids = getMemoryStructureIds(editData);
   return {
     totalBuildingCount: ids.length,
-    activeBuildingCount: ids.filter((id) => (state.gameData.buildings?.[id]?.photos || []).length > 0).length
+    activeBuildingCount: ids.filter((id) => hasLitBuildingMemory(state.gameData.buildings?.[id])).length
   };
 }
 
 function renderNearbyInteractionPanelHtml(target, spot, region, building) {
   const chooser = renderNearbyInteractionChooserHtml();
-  if (target.kind === "photoSpot") return chooser + renderPhotoPanelHtml(spot);
-  if (target.kind === "structure") return chooser + renderCampusInteractionHtml(region, building);
+  if (target.kind === "photoSpot") return renderPhotoPanelHtml(spot) + chooser;
+  if (target.kind === "structure") return renderCampusInteractionHtml(region, building) + chooser;
   return "";
 }
 
 function renderNearbyInteractionChooserHtml() {
-  const targets = state.currentNearbyInteractionTargets;
-  if (targets.length <= 1) return "";
-  const chips = targets.map((target) => `
-    <button class="interaction-chip${target.key === state.selectedNearbyInteractionKey ? " active" : ""}" type="button" data-game-action="selectInteraction" data-interaction-key="${escapeAttr(target.key)}">${escapeHtml(target.label)}</button>
-  `).join("");
-  return `<div class="interaction-chip-row">${chips}</div>`;
+  return interactionLinks(state.currentNearbyInteractionTargets, getSelectedNearbyInteractionTarget(), "selectInteraction");
 }
 
 function renderInteriorInteractionPanelHtml(building, room, item, person) {
   const target = getSelectedInteriorInteractionTarget();
-  const chooser = renderInteriorInteractionChooserHtml();
-  if (target?.kind === "interiorSpot") return chooser + renderInteriorSpotPanelHtml(target.room, target.spot, target.index);
-  return chooser + renderInteriorVenuePanelHtml(building, target?.room || room, item, person);
+  if (target?.kind === "interiorSpot") return renderInteriorSpotPanelHtml(target.room, target.spot, target.index);
+  return renderInteriorVenuePanelHtml(building, target?.room || room, item, person) + renderInteriorInteractionChooserHtml();
 }
 
 function renderInteriorInteractionChooserHtml() {
-  const targets = state.currentInteriorInteractionTargets;
-  if (targets.length <= 1) return "";
-  const chips = targets.map((target) => `
-    <button class="interaction-chip${target.key === state.selectedInteriorInteractionKey ? " active" : ""}" type="button" data-game-action="selectInteriorInteraction" data-interaction-key="${escapeAttr(target.key)}">${escapeHtml(target.label)}</button>
-  `).join("");
-  return `<div class="interaction-chip-row">${chips}</div>`;
-}
-
-function renderPhotoPanelHtml(spot) {
-  if (!spot) return "";
-  const selectedId = getSelectedSpotPhotoId(spot);
-  const photoList = renderSpotPhotoListHtml(spot, selectedId);
-  const spotTitle = getPhotoSpotDisplayName(spot);
-  const entranceTarget = getEntranceBuildingForSpot(spot);
-  const entranceActive = Boolean(entranceTarget && spot.photos.length);
-  const canDeleteSpot = !spot.photos.length;
-  const editSelectedId = getSelectedSpotPhotoForEditId(spot);
-  const editIndex = getSpotPhotoIndexById(spot, editSelectedId);
-  const moveBackDisabled = editIndex <= 0;
-  const moveForwardDisabled = editIndex < 0 || editIndex >= spot.photos.length - 1;
-  return `
-    <section class="game-card photo-card${entranceTarget ? " entrance-card" : ""}">
-      <div class="spot-fields">
-        <input class="game-input" data-game-field="photoSpotName" type="text" value="${escapeAttr(spot.name || (entranceTarget ? spotTitle : ""))}" placeholder="${escapeAttr(spotTitle)}">
-        <input class="game-input" data-game-field="photoSpotDate" type="date" value="${escapeAttr(getSpotPanelDateValue(spot))}">
-      </div>
-      <div class="game-actions dense photo-actions">
-        ${entranceTarget ? `<button class="primary-button" type="button" data-game-action="enterFromPhotoSpot" ${entranceActive ? "" : "disabled"}>进入</button>` : ""}
-        <button class="secondary-button" type="button" data-game-action="moveSpotPhotoBackward" ${moveBackDisabled ? "disabled" : ""}>前移</button>
-        <button class="secondary-button" type="button" data-game-action="moveSpotPhotoForward" ${moveForwardDisabled ? "disabled" : ""}>后移</button>
-        <button class="secondary-button" type="button" data-game-action="captureSpotPhoto"${getPhotoSourceDisabledAttr("camera")}>拍照</button>
-        <button class="secondary-button" type="button" data-game-action="uploadSpotPhoto"${getPhotoSourceDisabledAttr("album")}>相册</button>
-        <button class="secondary-button danger" type="button" data-game-action="deletePhotoSpotSelected" ${canDeleteSpot || editSelectedId ? "" : "disabled"}>删除</button>
-      </div>
-      <div class="photo-list" data-photo-list="spot">
-        ${photoList || `<div class="photo-empty list-empty">还没有照片</div>`}
-      </div>
-      ${state.gameNotice ? `<div class="game-notice">${escapeHtml(state.gameNotice)}</div>` : ""}
-    </section>
-  `;
-}
-
-function renderInteriorSpotPanelHtml(room, spot, index = 0) {
-  if (!room || !spot) return "";
-  const selectedId = getSelectedInteriorSpotPhotoId(spot);
-  const photoList = renderInteriorSpotPhotoListHtml(spot, selectedId);
-  const spotTitle = getInteriorSpotDisplayName(spot, index);
-  const canDeleteSpot = !spot.photos.length;
-  const editSelectedId = getSelectedInteriorSpotPhotoForEditId(spot);
-  const editIndex = getInteriorSpotPhotoIndexById(spot, editSelectedId);
-  const moveBackDisabled = editIndex <= 0;
-  const moveForwardDisabled = editIndex < 0 || editIndex >= spot.photos.length - 1;
-  const kindOptions = INTERIOR_SPOT_KINDS.map((kind) => `<option value="${escapeAttr(kind)}" ${kind === (spot.kind || "照片") ? "selected" : ""}>${escapeHtml(kind)}</option>`).join("");
-  return `
-    <section class="game-card photo-card interior-spot-card">
-      <div class="spot-fields interior-spot-fields">
-        <input class="game-input" data-game-field="interiorSpotName" type="text" value="${escapeAttr(spot.name || "")}" placeholder="${escapeAttr(spotTitle)}">
-        <input class="game-input" data-game-field="interiorSpotDate" type="date" value="${escapeAttr(getInteriorSpotPanelDateValue(spot))}">
-        <select class="game-input" data-game-field="interiorSpotKind" aria-label="拍照点类型">${kindOptions}</select>
-      </div>
-      <div class="game-actions dense photo-actions interior-spot-actions">
-        <button class="secondary-button" type="button" data-game-action="moveInteriorSpotPhotoBackward" ${moveBackDisabled ? "disabled" : ""}>前移</button>
-        <button class="secondary-button" type="button" data-game-action="moveInteriorSpotPhotoForward" ${moveForwardDisabled ? "disabled" : ""}>后移</button>
-        <button class="secondary-button" type="button" data-game-action="captureInteriorSpotPhoto"${getPhotoSourceDisabledAttr("camera")}>拍照</button>
-        <button class="secondary-button" type="button" data-game-action="uploadInteriorSpotPhoto"${getPhotoSourceDisabledAttr("album")}>相册</button>
-        <button class="secondary-button danger" type="button" data-game-action="deleteInteriorSpotSelected" ${canDeleteSpot || editSelectedId ? "" : "disabled"}>删除</button>
-      </div>
-      <div class="photo-list" data-photo-list="interior-spot">
-        ${photoList || `<div class="photo-empty list-empty">还没有照片</div>`}
-      </div>
-      ${state.gameNotice ? `<div class="game-notice">${escapeHtml(state.gameNotice)}</div>` : ""}
-    </section>
-  `;
-}
-
-function renderSpotPhotoListHtml(spot, selectedId) {
-  const editSelectedId = getSelectedSpotPhotoForEditId(spot);
-  return renderPhotoTileListHtml(spot.photos || [], {
-    activeId: selectedId,
-    selectedId: editSelectedId,
-    action: "selectSpotPhoto",
-    showDate: true
-  });
-}
-
-function renderInteriorSpotPhotoListHtml(spot, selectedId) {
-  const editSelectedId = getSelectedInteriorSpotPhotoForEditId(spot);
-  return renderPhotoTileListHtml(spot.photos || [], {
-    activeId: selectedId,
-    selectedId: editSelectedId,
-    action: "selectInteriorSpotPhoto",
-    showDate: true
-  });
-}
-
-function renderBuildingPhotoListHtml(building) {
-  const activeId = getSelectedBuildingPhotoId(building);
-  const selectedId = getSelectedBuildingPhotoForEditId(building);
-  return renderPhotoTileListHtml(building?.photos || [], {
-    activeId,
-    selectedId,
-    action: "selectBuildingPhoto",
-    showDate: true
-  });
+  return interactionLinks(state.currentInteriorInteractionTargets, getSelectedInteriorInteractionTarget(), "selectInteriorInteraction");
 }
 
 function renderPhotoTileListHtml(photos, options) {
@@ -5912,9 +5683,9 @@ function renderPhotoTileListHtml(photos, options) {
     const style = getPhotoTileStyle(photo);
     const dateLabel = options.showDate ? getPhotoDateLabel(photo) : "";
     return `
-      <button class="photo-tile${active ? " active" : ""}${selected ? " selected" : ""}" type="button" data-game-action="${escapeAttr(options.action)}" data-photo-id="${escapeAttr(photo.id)}" data-photo-index="${index}"${style ? ` style="${style}"` : ""}>
-        ${url ? `<img src="${url}" alt="">` : `<span>照片</span>`}
-        <span class="photo-tile-index">${index + 1}</span>
+      <button class="photo-tile${active ? " active" : ""}${selected ? " selected" : ""}" type="button" data-game-action="${escapeAttr(options.action)}" data-photo-id="${escapeAttr(photo.id)}" data-photo-index="${index}" aria-label="${selected ? "已选择" : ""}第 ${index + 1} 张照片"${style ? ` style="${style}"` : ""}>
+        ${url ? `<img src="${url}" alt="照片 ${index+1}" loading="lazy" decoding="async">` : `<span>照片</span>`}
+        <span class="photo-tile-index">${selected ? ink("check") : index + 1}</span>
         ${dateLabel ? `<span class="photo-tile-date">${escapeHtml(dateLabel)}</span>` : ""}
       </button>
     `;
@@ -5955,102 +5726,6 @@ function getPhotoSourceDisabledAttr(source) {
   return ` disabled title="${escapeAttr(message)}"`;
 }
 
-function renderCampusInteractionHtml(region, building) {
-  if (state.gameData.location.kind === "building") {
-    return "";
-  }
-  if (!region || !building) return "";
-  const hasBuilding = Boolean(region && building);
-  const photoList = renderBuildingPhotoListHtml(building);
-  const entranceCandidate = getEntranceLinkCandidate(region);
-  const showEntranceTools = canStructureUseEntrance(region?.type || "custom");
-  const editSelectedId = getSelectedBuildingPhotoForEditId(building);
-  const editIndex = getBuildingPhotoIndexById(building, editSelectedId);
-  const moveBackDisabled = editIndex <= 0;
-  const moveForwardDisabled = editIndex < 0 || editIndex >= building.photos.length - 1;
-  return `
-    <section class="game-card campus-card">
-      <div class="building-editor" ${hasBuilding ? "" : "hidden"}>
-        <div class="building-fields">
-          <input class="game-input" data-game-field="buildingName" type="text" value="${escapeAttr(building?.customName || region?.name || "")}" placeholder="建筑名称">
-          <input class="game-input" data-game-field="buildingPhotoDate" type="date" value="${escapeAttr(getBuildingPanelDateValue(building))}">
-        </div>
-        <div class="game-actions dense photo-actions">
-          ${showEntranceTools ? `<button class="secondary-button" type="button" data-game-action="linkPhotoSpotEntrance" title="${escapeAttr(entranceCandidate.reason)}" ${entranceCandidate.canLink ? "" : "disabled"}>设入口</button>` : ""}
-          <button class="secondary-button" type="button" data-game-action="moveBuildingPhotoBackward" ${moveBackDisabled ? "disabled" : ""}>前移</button>
-          <button class="secondary-button" type="button" data-game-action="moveBuildingPhotoForward" ${moveForwardDisabled ? "disabled" : ""}>后移</button>
-          <button class="secondary-button" type="button" data-game-action="captureBuildingPhoto"${getPhotoSourceDisabledAttr("camera")}>拍照</button>
-          <button class="secondary-button" type="button" data-game-action="uploadBuildingPhoto"${getPhotoSourceDisabledAttr("album")}>相册</button>
-          <button class="secondary-button danger" type="button" data-game-action="deleteBuildingPhoto" ${!editSelectedId ? "disabled" : ""}>删图</button>
-        </div>
-        ${showEntranceTools ? `<div class="entrance-list">${renderEntranceListHtml(region, building)}</div>` : ""}
-        <div class="photo-list building-photo-list" data-photo-list="building">
-          ${photoList || `<div class="photo-empty list-empty">还没有照片</div>`}
-        </div>
-      </div>
-    </section>
-  `;
-}
-
-function renderEntranceListHtml(region, building) {
-  const entries = getBuildingEntranceSpots(region?.id);
-  if (!entries.length) return `<span class="muted-inline">还没有入口</span>`;
-  return entries.map(({ spot }, index) => `
-    <span class="entrance-row">
-      <span>${escapeHtml(getPhotoSpotDisplayName(spot) || `入口${index + 1}`)}</span>
-      <button class="secondary-button compact" type="button" data-game-action="unlinkPhotoSpotEntrance" data-spot-id="${escapeAttr(spot.id)}">取消绑定</button>
-    </span>
-  `).join("");
-}
-
-function renderInteriorVenuePanelHtml(building, room, item, person) {
-  if (state.gameData.location.kind !== "building" || !building) return "";
-  const rule = getBuildingRule(building);
-  const roomOptions = renderOptions(rule.roomTypes, "自定义");
-  const roomTypeOptions = renderOptions(rule.roomTypes, room?.type || "自定义");
-  const region = getStructureRegionById(state.gameData.location.buildingId);
-  const buildingName = getBuildingDisplayName(region, building);
-  const rooms = building.rooms.map((item) => `
-    <button class="room-chip${item.id === state.gameData.selectedRoomId ? " active" : ""}" type="button" data-game-action="selectRoom" data-room-id="${escapeAttr(item.id)}">${escapeHtml(getRoomDisplayName(item))}</button>
-  `).join("");
-  const roomPhotoList = renderPhotoTileListHtml(room?.photos || [], {
-    activeId: getActivePhoto(room)?.id || "",
-    selectedId: "",
-    action: "selectRoomPhoto",
-    showDate: true
-  });
-  return `
-    <section class="game-card interior-card">
-      <div class="game-card-head">
-        <span class="interior-title">
-          <strong>${escapeHtml(buildingName)}</strong>
-        </span>
-        <button class="secondary-button compact" type="button" data-game-action="exitBuilding">返回地图</button>
-      </div>
-      <div class="room-chip-row venue-chip-row">${rooms || `<span class="muted-inline">添加场所后，室内地图会自动划分区域</span>`}</div>
-      <div class="room-add-row interior-add-row">
-        <input class="game-input" data-game-field="newRoomName" type="text" placeholder="场所名称">
-        <select class="game-input" data-game-field="newRoomType">${roomOptions}</select>
-        <button class="secondary-button" type="button" data-game-action="addRoom">加场所</button>
-      </div>
-      <div class="room-detail" ${room ? "" : "hidden"}>
-        <div class="room-fields">
-          <input class="game-input" data-game-field="roomName" type="text" value="${escapeAttr(room?.name || "")}" placeholder="场地名称">
-          <select class="game-input" data-game-field="roomType">${roomTypeOptions}</select>
-        </div>
-        <div class="game-actions dense interior-photo-actions">
-          <button class="secondary-button" type="button" data-game-action="captureRoomPhoto"${getPhotoSourceDisabledAttr("camera")}>拍照</button>
-          <button class="secondary-button" type="button" data-game-action="uploadRoomPhoto"${getPhotoSourceDisabledAttr("album")}>相册</button>
-          <button class="secondary-button danger" type="button" data-game-action="deleteRoomSelected" ${!room ? "disabled" : ""}>删除</button>
-        </div>
-        <div class="photo-list interior-photo-list" data-photo-list="room">
-          ${roomPhotoList || `<div class="photo-empty list-empty">还没有场所照片</div>`}
-        </div>
-      </div>
-    </section>
-  `;
-}
-
 function renderChatLogHtml(person) {
   if (!person?.chat?.length) return `<span class="muted-inline">还没有聊天记录</span>`;
   return person.chat.slice(-6).map((message) => `<div class="chat-line ${message.from}">${escapeHtml(message.text)}</div>`).join("");
@@ -6063,35 +5738,98 @@ function onGamePanelClick(event) {
   const action = button.dataset.gameAction;
   if (!action) return;
   if (button.tagName !== "INPUT") event.preventDefault();
-  handleGameAction(action, button);
+  if (state.confirming || localSave.importing) return;
+  stopWalking();
+  if (action.startsWith("delete") || action === "unlinkPhotoSpotEntrance") {
+    void confirmMemoryAction(action,button);
+    return;
+  }
+  handleMemoryAction(action,button);
+  queueDraw();
 }
 
 function onGamePanelInput(event) {
   const field = event.target.closest("[data-game-field]");
   if (!field) return;
   const name = field.dataset.gameField;
+  if (field.type === "date") {
+    const stamp = field.closest(".date-picker")?.querySelector("time");
+    if (stamp) stamp.textContent = field.value.replaceAll("-",".") || "选择日期";
+  }
   if (name === "buildingName") {
     saveSelectedBuildingMeta({ defer: true, silent: true });
   } else if (name === "buildingPhotoDate") {
-    saveSelectedBuildingMeta({ defer: true, silent: true, refresh: true });
+    saveSelectedBuildingMeta({ defer: true, silent: true });
   } else if (name === "photoSpotName" || name === "photoSpotDate") {
     saveActivePhotoSpotMeta({ defer: true, silent: true });
+    if (name==="photoSpotName" && !getSelectedEditData().structureRegions.length) refreshJourneyBadge();
   } else if (name === "roomName") {
     saveSelectedRoom({ defer: true, silent: true });
   } else if (name === "interiorSpotName" || name === "interiorSpotDate") {
-    saveSelectedInteriorSpot({ defer: true, silent: true, refresh: true });
+    saveSelectedInteriorSpot({ defer: true, silent: true });
   } else if (name === "itemName" || name === "itemDescription") {
     saveSelectedItem({ defer: true, silent: true });
   } else if (name === "personName" || name === "personDescription") {
     saveSelectedPerson({ defer: true, silent: true });
   }
+  if (name === "interiorSpotName") {
+    const link = els.gamePanel.querySelector('[data-game-action="recordEntity"]');
+    const room = getSelectedRoom();
+    const spot = getSelectedInteriorSpot(room);
+    if (link && room && spot) {
+      const records = spot.kind==="人物" ? room.people : room.items;
+      const exists = records.some(e=>e.name===getInteriorSpotDisplayName(spot,room.spots.indexOf(spot)));
+      link.lastChild.textContent = (exists ? "查看" : "添加") + spot.kind;
+    }
+  }
+  if (name === "personName" || name === "itemName") {
+    const entry = name==="personName" ? getSelectedPerson() : getSelectedItem();
+    const choice = els.gamePanel.querySelector(".roster .picked,.record-picker option:checked");
+    if (entry && choice) choice.textContent = entry.name;
+    const initial = els.gamePanel.querySelector(".initials b");
+    if (initial && entry) initial.textContent = Array.from(entry.name)[0] || "人";
+  }
+  if (name === "roomName") {
+    for(const title of els.gamePanel.querySelectorAll(".room-nav h2,.room-picker option:checked,.room-picker .active-name")){
+      title.textContent=getRoomDisplayName(getSelectedRoom());
+    }
+  }
+  if (["photoSpotName","buildingName","interiorSpotName","roomName","itemName"].includes(name)) {
+    if (name==="photoSpotName" && !field.value.trim()) field.placeholder = getPhotoSpotDisplayName(getActivePhotoSpot());
+    if (memoryUI.album) memoryUI.album.title = field.value.trim() || field.placeholder;
+  }
+  queueDraw();
 }
 
 function onGamePanelChange(event) {
   const field = event.target.closest("[data-game-field]");
   if (!field) return;
   const name = field.dataset.gameField;
-  if (name === "roomType") {
+  if (name === "buildingCategory") {
+    const building = getSelectedBuildingMemory();
+    if (building && Object.hasOwn(BUILDING_CATEGORY_RULES,field.value)) {
+      building.category=field.value;
+      building.updatedAt=new Date().toISOString();
+      markGameDirty();
+      renderGamePanel({force:true});
+      queueDraw();
+    }
+  } else if (name === "newRoomType") {
+    const submit = els.gamePanel.querySelector('[data-game-action="addRoom"]');
+    if (submit && !getSelectedBuildingMemory()?.rooms.length) {
+      submit.lastChild.textContent = field.value==="自定义" ? "添加场所" : campusBlueprint()?"记下这里":"去"+field.value+"看看";
+      if(campusBlueprint()){updateFirstRoomPreview(field.value);updateFloorView();}
+      queueDraw();
+    }
+  } else if (name === "jumpRoom") {
+    selectRoom(field.value);
+  } else if (name === "jumpPerson" || name === "jumpItem") {
+    resetPhotoEdit();
+    memoryUI.addRecord = false;
+    if (name === "jumpPerson") selectPerson(field.value);
+    else selectItem(field.value);
+    queueDraw();
+  } else if (name === "roomType") {
     saveSelectedRoom();
   } else if (name === "interiorSpotKind") {
     saveSelectedInteriorSpot();
@@ -6282,7 +6020,6 @@ async function addPhotosAtPlayer(files) {
   state.selectedSpotPhotoForEditId = "";
   spot.updatedAt = new Date().toISOString();
   state.gameData.selectedPhotoSpotId = spot.id;
-  setGameNotice(`已添加 ${photos.length} 张照片`);
   markGameDirty();
   renderGamePanel({ force: true });
   queueDraw();
@@ -6294,7 +6031,10 @@ function createPhotoSpotAtPlayer(options = {}) {
   const existing = getNearestPhotoSpotForMerge(player, minDistance);
   if (existing) {
     if (!options.silent) {
-      setGameNotice("距离现有拍照点过近");
+      updateNearbyGameContext();
+      selectNearbyInteraction("photoSpot:" + existing.id);
+      setGameNotice("这里已有拍照点，可以继续添加照片");
+      setSheet("half");
       renderGamePanel({ force: true });
     }
     return null;
@@ -6313,6 +6053,7 @@ function createPhotoSpotAtPlayer(options = {}) {
     createdAt: now,
     updatedAt: now
   };
+  const before=options.silent?0:getExplorationProgress().litCells;
   state.gameData.photoSpots.push(spot);
   state.gameData.selectedPhotoSpotId = spot.id;
   state.gameData.selectedSpotPhotoId = "";
@@ -6320,7 +6061,11 @@ function createPhotoSpotAtPlayer(options = {}) {
   state.selectedNearbyInteractionKey = `photoSpot:${spot.id}`;
   updateNearbyGameContext();
   markGameDirty();
-  if (!options.silent) setGameNotice(`${getPhotoSpotDisplayName(spot)} 已建立`);
+  if (!options.silent) {
+    const lit=getExplorationProgress().litCells;
+    const label=lit>before ? (before===0?"点亮了第一个区域":"点亮了新区域"):"已打卡";
+    setGameNotice(label+" · 照片可以稍后补上");
+  }
   renderGamePanel({ force: true });
   queueDraw();
   return spot;
@@ -6357,6 +6102,8 @@ async function createPhotoFromFile(file, context = {}) {
   let original = null;
   let previewSource = imageFile;
   let previewSize = null;
+  previewSize = await readImageBlobSize(imageFile);
+  if (!previewSize) throw new Error("照片不能解码");
   if (await canUseAlbumFolder()) {
     try {
       original = await saveOriginalPhotoToAlbum(imageFile, photoId, context);
@@ -6364,7 +6111,7 @@ async function createPhotoFromFile(file, context = {}) {
       console.warn("保存原图到资料库失败，改用浏览器存储:", error);
       state.album.enabled = false;
       state.album.status = "needs-permission";
-      state.album.message = "资料库写入失败，本次照片已存入浏览器。";
+      state.album.message = "资料库写入失败，本次仅保存到浏览器。";
       renderAlbumStatus();
     }
     if (original) {
@@ -6378,11 +6125,12 @@ async function createPhotoFromFile(file, context = {}) {
       }
     }
   }
-  if (!previewSize && imageFile.type?.startsWith("image/")) {
-    previewSize = await readImageBlobSize(previewSource);
-  }
   const previewName = original ? makePreviewFileName(imageFile.name, photoId) : (imageFile.name || "photo");
-  const record = await blobToResourceRecord(previewSource, previewName);
+  if (previewSource instanceof File) {
+    // Detach the local copy from a file that the player may later move.
+    previewSource = new Blob([await previewSource.arrayBuffer()], {type:previewSource.type});
+  }
+  const record = { blob: previewSource, name: previewName, type: previewSource.type, size: previewSource.size };
   if (previewSize?.width && previewSize?.height) {
     record.width = previewSize.width;
     record.height = previewSize.height;
@@ -6401,7 +6149,7 @@ async function createPhotoFromFile(file, context = {}) {
 async function canUseAlbumFolder() {
   if (!state.album.supported || !state.album.handle) return false;
   if (state.album.enabled) return true;
-  const permission = await ensureAlbumPermission(state.album.handle);
+  const permission = await queryAlbumPermission(state.album.handle);
   state.album.permission = permission;
   state.album.enabled = permission === "granted";
   state.album.status = state.album.enabled ? "connected" : "needs-permission";
@@ -6515,8 +6263,7 @@ function makeLibraryIndex(schools) {
   };
 }
 
-async function buildSchoolLibraryManifest(school) {
-  const mapBlob = await getMapImage(school.id);
+async function buildSchoolLibraryManifest(school,mapBlob) {
   const mapName = school.mapImageName || "map-image";
   const mapFileName = mapBlob ? makeLibraryMapFileName(school, mapBlob) : "";
   return {
@@ -6525,6 +6272,10 @@ async function buildSchoolLibraryManifest(school) {
     exportedAt: new Date().toISOString(),
     school: {
       id: school.id,
+      artEdition: school.artEdition||0,
+      layoutKey: school.layoutKey || "",
+      officialId: school.officialId,
+      editedBase: school.editedBase===true,
       name: school.name,
       mapImageName: mapName,
       mapFile: mapFileName,
@@ -6536,21 +6287,10 @@ async function buildSchoolLibraryManifest(school) {
       createdAt: school.createdAt
     },
     editData: await getEditData(school.id),
-    gameData: await getGameData(school.id),
+    gameData: await portableGame(school.id),
     peopleData: await getPeopleData(school.id),
     extraImages: await getExtraImages(school.id)
   };
-}
-
-async function writeSchoolToLibrary(appDir, school) {
-  const schoolsDir = await getOrCreateDirectory(appDir, LIBRARY_SCHOOLS_DIR);
-  const schoolDir = await getOrCreateDirectory(schoolsDir, getLibrarySchoolDirName(school));
-  const manifest = await buildSchoolLibraryManifest(school);
-  const mapBlob = await getMapImage(school.id);
-  if (mapBlob) await writeBlobFileToDirectory(schoolDir, manifest.school.mapFile || makeLibraryMapFileName(school, mapBlob), mapBlob);
-  await writeJsonFileToDirectory(schoolDir, LIBRARY_MANIFEST_FILE, manifest);
-  school.libraryUpdatedAt = manifest.exportedAt;
-  return manifest;
 }
 
 async function readLibraryIndex() {
@@ -6567,7 +6307,7 @@ async function readSchoolManifestFromLibrary(appDir, entry) {
   const manifest = await readJsonFileFromDirectory(schoolDir, LIBRARY_MANIFEST_FILE);
   if (!manifest) return null;
   let mapBlob = null;
-  const mapFileName = manifest.school?.mapFile || LIBRARY_MAP_FILE;
+  const mapFileName = manifest.school?.mapFile || (manifest.school?.mapImageStored ? LIBRARY_MAP_FILE : "");
   if (mapFileName) {
     try {
       const mapHandle = await schoolDir.getFileHandle(mapFileName);
@@ -6585,41 +6325,6 @@ async function readSchoolManifestFromLibrary(appDir, entry) {
     }
   }
   return { manifest, mapBlob };
-}
-
-async function importLibrarySchoolBundle(bundle, options = {}) {
-  const manifest = bundle?.manifest;
-  if (!manifest || manifest.kind !== "campus-memoir-school-library") return null;
-  const sourceId = manifest.school?.id || "";
-  const existing = state.schools.find((school) => school.id === sourceId);
-  if (existing && !options.overwrite) return existing;
-  const id = sourceId || createId("school");
-  const school = {
-    id,
-    name: manifest.school?.name || "资料库学校",
-    mapImageName: manifest.school?.mapImageName || bundle.mapBlob?.name || "",
-    mapMeta: normalizeMapMeta(manifest.school?.mapMeta),
-    mapImageStored: Boolean(bundle.mapBlob || manifest.school?.mapImageStored),
-    structureName: manifest.school?.structureName || (manifest.editData ? "资料库结构" : ""),
-    extraImageCount: Array.isArray(manifest.extraImages) ? manifest.extraImages.length : 0,
-    peopleFileName: manifest.school?.peopleFileName || (manifest.peopleData ? "资料库人物" : ""),
-    createdAt: manifest.school?.createdAt || new Date().toISOString(),
-    libraryUpdatedAt: manifest.exportedAt || new Date().toISOString()
-  };
-  if (bundle.mapBlob) {
-    const mapFile = new File([bundle.mapBlob], school.mapImageName || bundle.mapBlob.name || "map-image", { type: bundle.mapBlob.type || manifest.school?.mapMeta?.type || "application/octet-stream" });
-    school.mapMeta = mergeMapMeta(school.mapMeta, await putMapImage(id, mapFile));
-  }
-  await putEditData(id, normalizeEditData(manifest.editData));
-  await putGameData(id, normalizeGameData(manifest.gameData));
-  await putPeopleData(id, manifest.peopleData || null);
-  await putExtraImages(id, Array.isArray(manifest.extraImages) ? manifest.extraImages : []);
-  const index = state.schools.findIndex((item) => item.id === id);
-  if (index >= 0) state.schools[index] = school;
-  else state.schools.push(school);
-  state.editCache.delete(id);
-  state.gameCache.delete(id);
-  return school;
 }
 
 function makeAlbumPhotoFileName(name, photoId, type = "") {
@@ -6996,10 +6701,11 @@ async function addPhotosToSelectedBuilding(files) {
   if (!building) return;
   const photos = await filesToPhotoRecords(files, { kind: "building", buildingId: building.id });
   for (const photo of photos) building.photos.push(photo);
+  if (photos.length) building.exteriorRecorded=true;
   building.activePhotoIndex = Math.max(0, building.photos.length - 1);
   const photo = building.photos[building.activePhotoIndex] || null;
   state.gameData.selectedBuildingPhotoId = photo?.id || "";
-  state.selectedBuildingPhotoForEditId = photo?.id || "";
+  state.selectedBuildingPhotoForEditId = "";
   building.updatedAt = new Date().toISOString();
   markGameDirty();
   renderGamePanel({ force: true });
@@ -7105,7 +6811,7 @@ function linkNearbyPhotoSpotAsEntrance() {
     autoName: true,
     createdAt: now
   };
-  spot.name = "";
+  spot.entranceFor.autoName = !spot.name;
   spot.updatedAt = now;
   building.entrances = normalizeBuildingEntranceRefs(building.entrances);
   if (!building.entrances.some((entry) => entry.photoSpotId === spot.id)) {
@@ -7124,33 +6830,12 @@ function linkNearbyPhotoSpotAsEntrance() {
 
 function enterFromActivePhotoSpot() {
   const spot = getActivePhotoSpot();
-  const entranceTarget = getEntranceBuildingForSpot(spot);
-  if (!spot || !entranceTarget || !isPlayerCircleTouchingPhotoSpot(spot)) {
+  const destination = getEntranceBuildingForSpot(spot);
+  if (!spot || !destination || !isPlayerCircleTouchingPhotoSpot(spot)) {
     setGameNotice("需要站在入口附近");
-    renderGamePanel({ force: true });
     return;
   }
-  if (!spot.photos.length) {
-    setGameNotice("入口需要先拍照");
-    renderGamePanel({ force: true });
-    return;
-  }
-  const building = entranceTarget.building;
-  const regionId = entranceTarget.region.id;
-  building.interiorPlayer = normalizeInteriorPlayer(building.interiorPlayer);
-  state.gameData.location = { kind: "building", buildingId: regionId, roomId: "" };
-  state.gameData.selectedBuildingId = regionId;
-  state.gameData.selectedPhotoSpotId = "";
-  state.gameData.selectedRoomId = getInteriorCellForPoint(building.interiorPlayer, building)?.room?.id || building.rooms[0]?.id || "";
-  state.gameData.location.roomId = state.gameData.selectedRoomId;
-  state.gameData.selectedItemId = "";
-  state.gameData.selectedPersonId = "";
-  clearMoveTarget();
-  updateNearbyGameContext();
-  markGameDirty();
-  renderCurrentSchool();
-  renderGamePanel({ force: true });
-  queueDraw();
+  openCampusBuilding(destination.region, destination.building);
 }
 
 function selectInteriorInteraction(key) {
@@ -7158,6 +6843,7 @@ function selectInteriorInteraction(key) {
   const target = state.currentInteriorInteractionTargets.find((item) => item.key === key);
   if (!target) return;
   state.selectedInteriorInteractionKey = key;
+  state.gameData.location.focus=target.kind;
   if (target.kind === "interiorSpot") {
     state.gameData.selectedRoomId = target.room.id;
     state.gameData.location.roomId = target.room.id;
@@ -7175,6 +6861,10 @@ function selectInteriorInteraction(key) {
 }
 
 function exitBuilding() {
+  state.floorOverview=false;
+  indoorStage=null;
+  state.freeView = false;
+  setSheet("half");
   state.gameData.location = { kind: "campus", buildingId: "", roomId: "" };
   state.gameData.selectedRoomId = "";
   state.gameData.selectedItemId = "";
@@ -7189,18 +6879,26 @@ function exitBuilding() {
 }
 
 function addRoomToSelectedBuilding() {
+  memoryUI.addRoom = false;
   const building = getSelectedBuildingMemory();
   if (!building) return;
   const anchors = snapshotInteriorRoomAnchors(building);
   const name = els.gamePanel.querySelector('[data-game-field="newRoomName"]')?.value?.trim() || "";
-  const type = els.gamePanel.querySelector('[data-game-field="newRoomType"]')?.value || getBuildingRule(building).roomTypes[0] || "自定义";
+  const types = getBuildingRule(building).roomTypes;
+  const choice = els.gamePanel.querySelector('[data-game-field="newRoomType"]')?.value;
+  const type = types.includes(choice) ? choice : types[0];
+  const baseName = type==="自定义" ? "我的角落" : type;
+  let autoName=baseName;
+  for (let n=2;!name && building.rooms.some(r=>r.name===autoName);n++) autoName=baseName+" "+n;
   const room = normalizeRoom({
     id: createId("room"),
-    name: name || type,
+    name: name || autoName,
     type,
     createdAt: new Date().toISOString()
   });
   building.rooms.push(room);
+  building.floorColumns=building.rooms.length>5?Math.ceil(Math.sqrt(building.rooms.length)):0;
+  grantStamp(state.gameData,"book");
   restoreInteriorRoomAnchors(building, anchors);
   state.gameData.selectedRoomId = room.id;
   state.gameData.location.roomId = room.id;
@@ -7238,7 +6936,9 @@ function saveSelectedRoom(options = {}) {
   if (!room) return;
   const name = els.gamePanel.querySelector('[data-game-field="roomName"]')?.value?.trim() || "";
   const type = els.gamePanel.querySelector('[data-game-field="roomType"]')?.value || room.type || "自定义";
-  room.name = name || type;
+  if (room.type!==type && !getBuildingRule(getSelectedBuildingMemory()).roomTypes.includes(type)) return;
+  room.name = !name || (type!==room.type && name===room.type) ? type : name;
+  if(room.type!==type && myPlace(room))state.gameData.life.nook=null;
   room.type = type;
   room.relation = "";
   room.updatedAt = new Date().toISOString();
@@ -7274,7 +6974,6 @@ async function addPhotosToSelectedInteriorSpot(files) {
   spot.activeIndex = Math.max(0, spot.photos.length - 1);
   state.selectedInteriorSpotPhotoForEditId = "";
   spot.updatedAt = new Date().toISOString();
-  setGameNotice(`已添加 ${photos.length} 张照片`);
   markGameDirty();
   renderGamePanel({ force: true });
   queueDraw();
@@ -7324,11 +7023,11 @@ function deleteSelectedRoomPhotoOrRoom() {
 function addInteriorSpotToSelectedRoom() {
   const room = getSelectedRoom();
   const building = getSelectedBuildingMemory();
-  if (!room || !building) return;
+  if (!room || !building) { setGameNotice("先添加一个场所，再在室内打卡"); return; }
   const player = getInteriorPlayer(building);
   const existing = getInteriorSpotAtPoint(player, building);
   if (existing) {
-    setGameNotice("距离现有拍照点过近");
+    setGameNotice("这里已有拍照点，可以继续添加照片");
     state.selectedInteriorInteractionKey = `interiorSpot:${existing.room.id}:${existing.spot.id}`;
     existing.room.activeSpotId = existing.spot.id;
     renderGamePanel({ force: true });
@@ -7454,7 +7153,9 @@ function deleteSelectedRoom() {
   if (!building || !room) return;
   const anchors = snapshotInteriorRoomAnchors(building);
   anchors.delete(room.id);
+  if(myPlace(room))state.gameData.life.nook=null;
   building.rooms = building.rooms.filter((item) => item.id !== room.id);
+  building.floorColumns=building.rooms.length>5?Math.ceil(Math.sqrt(building.rooms.length)):0;
   restoreInteriorRoomAnchors(building, anchors);
   state.gameData.selectedRoomId = building.rooms[0]?.id || "";
   state.gameData.location.roomId = state.gameData.selectedRoomId;
@@ -7564,6 +7265,7 @@ function interactWithSelectedItem() {
   const item = getSelectedItem();
   if (!item) return;
   const name = getItemDisplayName(item, item.type || "物品");
+  if (item.description) return inspectItem(item);
   const type = item.type || "物品";
   const verbs = {
     交通工具: "查看这辆交通工具",
@@ -7583,6 +7285,7 @@ function addPersonToSelectedRoom() {
   const person = normalizePerson({
     id: createId("person"),
     name: name || "人物",
+    look: freeStyle(),
     type: "同学",
     createdAt: new Date().toISOString()
   });
@@ -7604,7 +7307,11 @@ function selectPerson(personId) {
 async function setSelectedPersonPhoto(file) {
   const person = getSelectedPerson();
   if (!person) return;
-  person.photo = await createPhotoFromFile(file, { kind: "person", buildingId: state.gameData.location.buildingId, roomId: state.gameData.selectedRoomId, personId: person.id });
+  const photo = await createPhotoFromFile(file, { kind: "person", buildingId: state.gameData.location.buildingId, roomId: state.gameData.selectedRoomId, personId: person.id });
+  if(person!==getSelectedPerson())return;
+  person.photo=photo;
+  person.usePortrait=true;
+  person.fullBody=false;
   person.updatedAt = new Date().toISOString();
   markGameDirty();
   renderGamePanel({ force: true });
@@ -7620,6 +7327,7 @@ async function setPlayerPortraitFromDorm(file) {
   }
   const photo = await createPhotoFromFile(file, { kind: "portrait", buildingId: building.id, roomId: room.id, personId: person.id });
   state.gameData.player.portrait = photo;
+  state.gameData.player.usePortrait = true;
   person.portrait = photo;
   person.updatedAt = new Date().toISOString();
   markGameDirty();
@@ -7652,9 +7360,12 @@ function sayHelloToSelectedPerson() {
   const person = getSelectedPerson();
   if (!person) return;
   const now = new Date().toISOString();
-  const reply = getDefaultPersonReply(person, getSelectedRoom());
+  const guide = campusRoleDetails(person.campusRole);
+  const reply = guide ? {prompt:"你好！",response:guide.greeting} : getDefaultPersonReply(person, getSelectedRoom());
   person.chat.push({ id: createId("chat"), from: "me", text: reply.prompt, createdAt: now });
   person.chat.push({ id: createId("chat"), from: "person", text: reply.response, createdAt: now });
+  grantStamp(state.gameData,"chat");
+  rememberTalk({person,room:getSelectedRoom(),building:getSelectedBuildingMemory()},reply.prompt);
   person.updatedAt = now;
   markGameDirty();
   renderGamePanel({ force: true });
@@ -7678,7 +7389,7 @@ function getDefaultPersonReply(person, room = null) {
   if (venueType === "寝室") return { prompt: "回寝室吗？", response: `${name}看了看周围，这里最像日常生活的起点。` };
   if (venueType === "实验室") return { prompt: "今天还去实验室吗？", response: `${name}说，实验室里的很多瞬间值得慢慢补上。` };
   if (venueType === "办公室") return { prompt: "老师在吗？", response: `${name}提醒你，可以把一次重要谈话记录下来。` };
-  return { prompt: "你好。", response: "你好。以后这里可以接入大模型，继续聊你们的校园故事。" };
+  return { prompt: "你好。", response: "你好呀。好久没来这里了，一起坐一会儿？" };
 }
 
 function deleteSelectedPerson() {
@@ -7687,7 +7398,7 @@ function deleteSelectedPerson() {
   if (!room || !person) return;
   const wasSelf = isSelfPerson(person);
   room.people = room.people.filter((item) => item.id !== person.id);
-  if (wasSelf) state.gameData.player.portrait = null;
+  if (wasSelf && person.portrait && state.gameData.player.portrait?.id===person.portrait.id) state.gameData.player.portrait = null;
   state.gameData.selectedPersonId = room.people[0]?.id || "";
   markGameDirty();
   renderGamePanel({ force: true });
@@ -7695,12 +7406,17 @@ function deleteSelectedPerson() {
 }
 
 function setGameNotice(text) {
+  const toast = byId("toast");
   state.gameNotice = text;
-  window.clearTimeout(state.gameNoticeTimer);
-  state.gameNoticeTimer = window.setTimeout(() => {
+  clearTimeout(state.gameNoticeTimer);
+  toast.textContent = text;
+  toast.classList.toggle("milestone",String(text).startsWith("点亮了"));
+  if (toast.classList.contains("milestone")) toast.insertAdjacentHTML("afterbegin",ink("spark"));
+  toast.hidden = !text;
+  state.gameNoticeTimer = setTimeout(() => {
     state.gameNotice = "";
-    renderGamePanel({ force: true });
-  }, 1800);
+    toast.hidden = true;
+  }, 3000);
 }
 
 function setEditorNotice(text, tone = "info") {
@@ -7715,8 +7431,9 @@ function setEditorNotice(text, tone = "info") {
 }
 
 function setGameInfoTab(tab) {
-  const nextTab = ["author", "info", "stats"].includes(tab) ? tab : "author";
+  const nextTab = ["author", "info", "help", "stats"].includes(tab) ? tab : "author";
   state.gameInfoTab = nextTab;
+  els.gameInfoPanel.querySelector(".game-info-content").scrollTop = 0;
   renderGameInfoTabs();
   if (nextTab === "info") renderAlbumStatus();
   if (nextTab === "stats") void refreshStatsPanel();
@@ -7737,17 +7454,25 @@ function renderGameInfoTabs() {
 function toggleGameInfoPanel(forceOpen = null) {
   const wasOpen = !els.gameInfoPanel.hidden;
   const open = forceOpen === null ? els.gameInfoPanel.hidden : Boolean(forceOpen);
+  byId("openCharacter").hidden=state.homeOpen || state.editorEnabled || !state.mapImage;
   if (open && !wasOpen) {
+    setGameNotice("");
+    stopWalking();
+    state.infoOpener = document.activeElement;
     state.gameInfoScrollY = window.scrollY || 0;
     document.body.style.top = `-${state.gameInfoScrollY}px`;
   }
   els.gameInfoPanel.hidden = !open;
+  for (const node of [byId("welcome"),document.querySelector(".topbar"),document.querySelector(".game-layout")]) node.inert = open;
+  if (open) els.gameInfoCloseButton.focus();
   els.gameInfoButton.setAttribute("aria-expanded", String(open));
   document.body.classList.toggle("game-info-open", open);
   if (!open && wasOpen) {
     const scrollY = state.gameInfoScrollY || 0;
     document.body.style.top = "";
     window.scrollTo(0, scrollY);
+    state.infoOpener?.focus({preventScroll:true});
+    state.infoOpener = null;
   }
   if (open) {
     renderGameInfoTabs();
@@ -7827,16 +7552,11 @@ async function getLocalPlayerStats() {
       ? getSelectedEditData()
       : await getEditData(school.id).catch(() => createEmptyEditData());
     const structureBuildingIds = getMemoryStructureIds(editData);
-    stats.photoCount += (data.photoSpots || []).reduce((sum, spot) => sum + (spot.photos?.length || 0), 0);
+    stats.photoCount += countPhotos(data);
     stats.totalBuildingCount += structureBuildingIds.length;
-    stats.activeBuildingCount += structureBuildingIds.filter((id) => (data.buildings?.[id]?.photos || []).length > 0).length;
+    stats.activeBuildingCount += structureBuildingIds.filter(id => hasLitBuildingMemory(data.buildings?.[id])).length;
     for (const building of Object.values(data.buildings || {})) {
-      stats.photoCount += (building.photos || []).length;
-      for (const room of building.rooms || []) {
-        stats.photoCount += (room.photos || []).length;
-        stats.peopleCount += (room.people || []).length;
-        for (const item of room.items || []) stats.photoCount += (item.photos || []).length;
-      }
+      for (const room of building.rooms || []) stats.peopleCount += room.people.length;
     }
   }
   return stats;
@@ -7846,31 +7566,27 @@ function renderGlobalStatsPanel(localStats = null) {
   if (!els.globalStatsPanel) return;
   const local = localStats || { schoolCount: 0, photoCount: 0, peopleCount: 0, activeBuildingCount: 0, totalBuildingCount: 0 };
   const stats = state.globalStats || {};
-  const groups = [
-    {
-      title: "全部玩家",
-      items: [
-        ["访问", stats.totalPv || 0, stats.todayPv || 0],
-        ["访客", stats.totalUv || 0, stats.todayUv || 0]
-      ]
-    },
-    {
-      title: "我的回忆",
-      items: [
-        ["校区", local.schoolCount, ""],
-        ["拍照", local.photoCount, ""],
-        ["人物", local.peopleCount, ""],
-        ["建筑", `${local.activeBuildingCount}/${local.totalBuildingCount}`, ""]
-      ]
-    }
-  ];
+  const groups = [{
+    title: "我的回忆",
+    items: [
+      ["校区", local.schoolCount, "", "building"],
+      ["照片", local.photoCount, "", "photo"],
+      ["人物", local.peopleCount, "", "people"],
+      ["点亮建筑", `${local.activeBuildingCount}/${local.totalBuildingCount}`, "", "spark"]
+    ]
+  }];
+  if (shouldRecordGlobalStats() && state.globalStats) groups.push({
+    title: "全部玩家",
+    items: [["访问", stats.totalPv || 0, stats.todayPv || 0, "trail"],
+      ["访客", stats.totalUv || 0, stats.todayUv || 0, "people"]]
+  });
   els.globalStatsPanel.innerHTML = groups.map((group) => `
     <section class="stat-group" aria-label="${escapeAttr(group.title)}统计">
       <h3>${escapeHtml(group.title)}</h3>
       <div class="stat-grid">
-        ${group.items.map(([label, total, today]) => `
+        ${group.items.map(([label, total, today, icon]) => `
           <div class="stat-card">
-            <span>${escapeHtml(label)}</span>
+            ${ink(icon)}<span>${escapeHtml(label)}</span>
             <strong>${escapeHtml(formatStatValue(total))}</strong>
             ${today === "" ? "" : `<em>今日 ${escapeHtml(formatCompactCount(today))}</em>`}
           </div>
@@ -8041,7 +7757,11 @@ function renderEditorState() {
   const school = getSelectedSchool();
   els.zoomReadout.hidden = false;
   els.editorToggleButton.disabled = !school || !state.mapImage;
-  els.editorToggleButton.textContent = state.editorEnabled ? "退出地图编辑" : "进入地图编辑";
+  const editLabel = state.editorEnabled ? "退出编辑" : "地图编辑";
+  els.editorToggleButton.innerHTML = ink(state.editorEnabled ? "back" : "pencil") + "<span>" + editLabel + "</span>";
+  els.editorToggleButton.setAttribute("aria-label",editLabel);
+  els.editorToggleButton.title = editLabel;
+  syncSceneControls();
   els.editorPanel.hidden = !state.editorEnabled || !school;
   els.panelKicker.textContent = "信息";
   els.panelHeader.hidden = state.editorEnabled;
@@ -8066,8 +7786,9 @@ function renderEditorState() {
     button.disabled = !state.editorEnabled || !inActivePanel;
   }
 
-  syncLayerToggle(els.showBaseLayer, state.showBaseLayer);
-  syncLayerToggle(els.showStructureLayer, state.showStructureLayer);
+  // The buttons choose the editing target. The base stays visible below the structure layer.
+  syncLayerToggle(els.showBaseLayer, state.editLayer === "base");
+  syncLayerToggle(els.showStructureLayer, state.editLayer === "structure");
   els.rotateAngleInput.value = String(state.rotationDraft);
   els.rotateAngleNumber.value = String(state.rotationDraft);
   els.brushSize.value = String(state.brushSize);
@@ -8536,6 +8257,7 @@ function resizeCanvas() {
   const width = Math.max(1, Math.round(rect.width));
   const height = Math.max(1, Math.round(rect.height));
   state.canvasSize = { width, height, dpr };
+  if (els.mapCanvas.width === Math.round(width*dpr) && els.mapCanvas.height === Math.round(height*dpr)) return;
   els.mapCanvas.width = Math.round(width * dpr);
   els.mapCanvas.height = Math.round(height * dpr);
 }
@@ -8692,10 +8414,12 @@ function getRotatedBoundsSize(rotation, size = state.mapNaturalSize) {
 
 function getRotationTransform(rotation, size = state.mapNaturalSize) {
   const radians = normalizeRotation(rotation) * Math.PI / 180;
-  const cos = Math.cos(radians);
-  const sin = Math.sin(radians);
-  const width = Math.abs(size.width * cos) + Math.abs(size.height * sin);
-  const height = Math.abs(size.width * sin) + Math.abs(size.height * cos);
+  // Keep quarter turns exact and use the same pixel bounds for the bitmap,
+  // collision polygons and photo anchors, even with an arbitrary angle.
+  const cos = Math.abs(Math.cos(radians)) < 1e-12 ? 0 : Math.cos(radians);
+  const sin = Math.abs(Math.sin(radians)) < 1e-12 ? 0 : Math.sin(radians);
+  const width = Math.ceil(Math.abs(size.width * cos) + Math.abs(size.height * sin));
+  const height = Math.ceil(Math.abs(size.width * sin) + Math.abs(size.height * cos));
   return { radians, cos, sin, width, height };
 }
 
@@ -8719,16 +8443,14 @@ function onWheel(event) {
   const point = getCanvasPoint(event);
   const factor = event.deltaY < 0 ? 1.12 : 0.88;
   if (!state.editorEnabled) {
-    state.view.scale = clamp(state.view.scale * factor, state.view.minScale, state.view.maxScale);
-    followPlayer();
-    queueDraw();
-    return;
+    keepRouteWhileLooking();
+    state.freeView = true;
   }
   zoomAt(factor, point.x, point.y);
 }
 
 function onPointerDown(event) {
-  if (!state.mapImage) return;
+  if (!state.mapImage || inputBlocked()) return;
   if (!state.editorEnabled) {
     handleGamePointerDown(event);
     return;
@@ -8789,6 +8511,12 @@ function onPointerMove(event) {
   if (!state.editorEnabled) {
     updateCanvasCursor();
     handleGamePointerMove(event, point);
+    if (event.pointerType==="mouse" && !state.gamePointerDown) {
+      const hit=markerUnderPointer(point);
+      if (hit) els.mapCanvas.style.cursor="pointer";
+      const title=hit?.title || "";
+      if (els.mapCanvas.title!==title) els.mapCanvas.title=title;
+    }
     return;
   }
   state.pointer.hoverX = point.x;
@@ -8839,8 +8567,9 @@ function onPointerMove(event) {
 }
 
 function onPointerLeave() {
+  els.mapCanvas.removeAttribute("title");
   if (!state.editorEnabled) {
-    if (!state.gamePinch.active) {
+    if (!state.gamePinch.active && !state.gamePointerDown) {
       state.gameTouches.clear();
       state.gamePointerDown = null;
     }
@@ -8881,7 +8610,7 @@ function onPointerUp(event) {
     handleGamePointerUp(event);
     return;
   }
-  if (!state.pointer.down || !state.mapImage) return;
+  if (!state.pointer.down || !state.mapImage) { state.pointer.touches.delete(event.pointerId); return; }
   markMapInteraction(100);
   const mode = state.pointer.mode;
   state.pointer.touches.delete(event.pointerId);
@@ -9016,7 +8745,7 @@ function startGamePinchGesture() {
     moved: false
   };
   state.gamePointerDown = null;
-  clearMoveTarget();
+  if(!guidedPath)clearMoveTarget();
   markMapInteraction(160);
   updateCanvasCursor();
 }
@@ -9036,6 +8765,7 @@ function updateGamePinchGesture() {
     state.gamePinch.moved = true;
   }
   const anchor = state.gamePinch.anchor.image;
+  state.freeView = true;
   state.view.scale = nextScale;
   state.view.x = center.x - anchor.x * state.view.scale;
   state.view.y = center.y - anchor.y * state.view.scale;
@@ -9053,62 +8783,15 @@ function finishGamePinchGesture() {
   queueDraw();
 }
 
-function onGameTouchStart(event) {
-  if (state.editorEnabled || !state.mapImage || event.touches.length !== 1) {
-    state.gameTouchScroll = null;
-    return;
-  }
-  const touch = event.touches[0];
-  state.gameTouchScroll = {
-    startX: touch.clientX,
-    startY: touch.clientY,
-    lastY: touch.clientY,
-    active: false
-  };
-}
-
-function onGameTouchMove(event) {
-  if (state.editorEnabled || !state.gameTouchScroll || event.touches.length !== 1) return;
-  const touch = event.touches[0];
-  const dx = touch.clientX - state.gameTouchScroll.startX;
-  const dy = touch.clientY - state.gameTouchScroll.startY;
-  if (!state.gameTouchScroll.active && Math.abs(dy) > GAME_CLICK_MOVE_TOLERANCE && Math.abs(dy) >= Math.abs(dx) * 0.75) {
-    state.gameTouchScroll.active = true;
-  }
-  if (!state.gameTouchScroll.active) return;
-  scrollPageByTouchDelta(state.gameTouchScroll.lastY - touch.clientY);
-  state.gameTouchScroll.lastY = touch.clientY;
-  if (state.gamePointerDown) {
-    state.gamePointerDown.scrolling = true;
-    state.gamePointerDown.moved = true;
-  }
-}
-
-function onGameTouchEnd() {
-  state.gameTouchScroll = null;
-}
-
-function scrollPageByTouchDelta(deltaY) {
-  if (!Number.isFinite(deltaY) || Math.abs(deltaY) < 0.1) return;
-  const scroller = document.scrollingElement || document.documentElement || document.body;
-  scroller.scrollTop = clamp(
-    scroller.scrollTop + deltaY,
-    0,
-    Math.max(0, scroller.scrollHeight - scroller.clientHeight)
-  );
-}
-
 function handleGamePointerDown(event) {
   markMapInteraction(120);
   const point = getCanvasPoint(event);
   state.gameTouches.set(event.pointerId, point);
+  els.mapCanvas.setPointerCapture?.(event.pointerId);
   if (state.gameTouches.size >= 2) {
-    els.mapCanvas.setPointerCapture?.(event.pointerId);
     startGamePinchGesture();
     return;
   }
-  const touchPointer = isTouchPointer(event);
-  const imagePoint = clampImagePoint(screenToImage(point.x, point.y));
   state.gamePointerDown = {
     pointerId: event.pointerId,
     pointerType: event.pointerType,
@@ -9116,13 +8799,8 @@ function handleGamePointerDown(event) {
     startY: point.y,
     lastX: point.x,
     lastY: point.y,
-    imagePoint,
-    moved: false,
-    scrolling: false
+    moved: false
   };
-  if (!touchPointer) {
-    els.mapCanvas.setPointerCapture?.(event.pointerId);
-  }
   updateCanvasCursor();
 }
 
@@ -9139,15 +8817,25 @@ function handleGamePointerMove(event, point = getCanvasPoint(event)) {
     updateCanvasCursor();
     return;
   }
+  const previousX = state.gamePointerDown.lastX;
   const previousY = state.gamePointerDown.lastY;
   const dx = point.x - state.gamePointerDown.startX;
   const dy = point.y - state.gamePointerDown.startY;
   state.gamePointerDown.lastX = point.x;
   state.gamePointerDown.lastY = point.y;
-  state.gamePointerDown.moved = Math.hypot(dx, dy) > GAME_CLICK_MOVE_TOLERANCE;
-  if (isTouchPointer(event) && Math.abs(dy) > GAME_CLICK_MOVE_TOLERANCE && Math.abs(dy) >= Math.abs(dx) * 0.75) {
-    state.gamePointerDown.scrolling = true;
-    scrollPageByTouchDelta(previousY - point.y);
+  const pointer = state.gamePointerDown;
+  if (pointer.moved || Math.hypot(dx,dy) > (isTouchPointer(event) ? 8 : 4)) {
+    const started = !pointer.moved;
+    pointer.moved = true;
+    if (!isInsideBuildingView()) {
+      if (started) keepRouteWhileLooking();
+      state.freeView = true;
+      state.view.x += started ? dx : point.x - previousX;
+      state.view.y += started ? dy : point.y - previousY;
+      clampView();
+      markMapInteraction(125);
+      queueDraw();
+    }
   }
   updateCanvasCursor();
 }
@@ -9172,7 +8860,7 @@ function handleGamePointerUp(event) {
     els.mapCanvas.releasePointerCapture?.(event.pointerId);
   }
   state.lastGamePointerClickHandledAt = performance.now();
-  if (!pointer.moved && !pointer.scrolling) {
+  if (!pointer.moved) {
     const point = getCanvasPoint(event);
     handleGameCanvasClick(point);
   }
@@ -9182,6 +8870,9 @@ function handleGamePointerUp(event) {
 }
 
 function handleGameCanvasClick(canvasPoint) {
+  if(inputBlocked())return;
+  if(placing)return aimPlacement(screenToImage(canvasPoint.x,canvasPoint.y));
+  if(inspectMapMarker(canvasPoint))return;
   if (state.gameData.location.kind === "building") {
     setInteriorMoveTargetFromClick(canvasPoint);
     return;
@@ -9190,9 +8881,15 @@ function handleGameCanvasClick(canvasPoint) {
   setMoveTargetFromClick(imagePoint);
 }
 
-function setInteriorMoveTargetFromClick(canvasPoint) {
+function setInteriorMoveTargetFromClick(canvasPoint,spot=null) {
   if (!canvasPoint) return;
   const target = screenToInterior(canvasPoint.x, canvasPoint.y);
+  const floor=visibleFloor();
+  if(floor) {
+    const part=!spot && floor.fixtures.slice().reverse().find(p=>target.x>=p.x&&target.x<=p.x+p.w&&target.y>=p.y&&target.y<=p.y+p.h);
+    if(part)return sendInside(floor,footOfProp(floor,part) || target,()=>inspectFurnishing(floor,part),part.key);
+    return sendInside(floor,target,spot?()=>focusSavedPin(floor,spot):null);
+  }
   setMoveTarget(target);
   state.movementKeys.clear();
   const building = getSelectedBuildingMemory();
@@ -9212,15 +8909,53 @@ function setInteriorMoveTargetFromClick(canvasPoint) {
   queueDraw();
 }
 
-function setMoveTargetFromClick(imagePoint) {
-  const target = findMoveTargetNear(imagePoint);
+function setMoveTargetFromClick(imagePoint,region=null,floorOnly=false) {
+  // Returning to a photo must land on that exact spot, even by another entrance.
+  const pin = imagePoint.id && state.gameData.photoSpots.includes(imagePoint);
+  const building = pin || floorOnly ? null : region || getClickedStructureTarget(imagePoint)?.region;
+  const entrances = building && getBuildingEntranceSpots(building.id);
+  const nearest = entrances?.sort((a,b) => distance(a.spot,imagePoint) - distance(b.spot,imagePoint))[0];
+  const place=building && isInteractiveStructureType(building.type) && canStructureUseEntrance(building.type);
+  const destination=pin ? "photoSpot:"+imagePoint.id : nearest ? "photoSpot:"+nearest.spot.id : place ? "structure:"+building.id : "";
+  const grid=campusWays();
+  if(grid) {
+    const end=nearest?.spot || imagePoint;
+    if (campusBlueprint()===USTC_WORLD) {
+      const from=currentDistrict(),to=districtForSite(building?.id)||currentDistrict(end);
+      if (from!==to && (to.key==="gaoxin"||from.key==="gaoxin")) {
+        // An empty part of the overview should never trigger a long jump.
+        if (!building && !pin && !floorOnly && !grid.cost[grid.at(end)] &&
+            !campusFootprints(USTC_WORLD).borders.some(poly=>pointInPolygon(end,poly))) {
+          setGameNotice("点校区里的路，或从左上角选校车站。");
+          return false;
+        }
+        shuttleTo(to);
+      }
+    }
+    return beginCampusRoute(grid,end,place&&!nearest ? building:null,!!pin||!!nearest||floorOnly,destination);
+  }
+  let target = findMoveTargetNear(nearest?.spot || imagePoint);
+  if (place && !nearest) {
+    const areas=getRegionAreas(building);
+    const range=getInteractionRadiusForStructure(building)-MOVE_TARGET_STOP_DISTANCE;
+    if (!target || distanceToRegion(target,areas,building)>range) {
+      // The straight line can meet the far shore of a lake. Walk around to a free side.
+      const alternative=findNearestWalkableClickTarget(imagePoint,MOVE_TARGET_SEARCH_RADIUS);
+      if (alternative && distanceToRegion(alternative,areas,building)<=range) target=alternative;
+      else if (region) target=null;
+    }
+  }
+  state.freeView = false;
+  if (!target) setGameNotice("这里暂时走不到，试试附近的路");
   if (!target) {
     clearMoveTarget();
     queueDraw();
     return;
   }
   setMoveTarget(target);
+  state.destinationKey = destination;
   state.movementKeys.clear();
+  if (!hasClearMoveSegment(state.gameData.player,target)) tryBuildMoveTargetPath();
   updateNearbyGameContext();
   renderGamePanel();
   startGameLoop();
@@ -9295,7 +9030,7 @@ function findWalkableTargetAlongPlayerLine(origin, target) {
 }
 
 function shouldPan(event) {
-  return isRotationPreviewActive() || !state.editorEnabled || !isToolAllowedInMode(state.activeTool, state.editorMode) || state.activeTool === "pan" || event.button === 1 || event.button === 2 || event.altKey || state.spacePanning || isTouchPointer(event);
+  return isRotationPreviewActive() || !state.editorEnabled || !isToolAllowedInMode(state.activeTool, state.editorMode) || state.activeTool === "pan" || event.button === 1 || event.button === 2 || event.altKey || state.spacePanning;
 }
 
 function isTouchPointer(event) {
@@ -9441,10 +9176,10 @@ function applyBaseDraftActionsToImage(ctx, actions) {
 }
 
 async function replaceSchoolMapFromCanvas(school, canvas, name) {
-  const blob = await canvasToBlob(canvas, "image/png");
+  const blob = await mapCanvasToBlob(canvas, "image/png");
   const fileName = (name || "map.png").replace(/\.[^.]+$/i, ".png");
   const file = new File([blob], fileName || "map.png", { type: "image/png" });
-  const mapMeta = await putMapImage(school.id, file);
+  await storeEditedMap(school,file);
 
   const existingUrl = state.mapImageUrls.get(school.id);
   if (existingUrl) URL.revokeObjectURL(existingUrl);
@@ -9452,9 +9187,7 @@ async function replaceSchoolMapFromCanvas(school, canvas, name) {
   state.objectUrls.add(url);
   state.mapImageUrls.set(school.id, url);
   school.mapImageName = file.name;
-  school.mapMeta = mapMeta || await createMapMetaFromFile(file);
   school.mapImageStored = true;
-  saveSchools();
   renderSchoolInfoSummary(school);
 
   state.mapImage = await loadImageElement(url);
@@ -9469,7 +9202,7 @@ async function replaceSchoolMapFromCanvas(school, canvas, name) {
   clampView();
 }
 
-function canvasToBlob(canvas, type) {
+function mapCanvasToBlob(canvas, type) {
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => {
       if (blob) resolve(blob);
@@ -9578,12 +9311,19 @@ async function saveCropDraft() {
   ctx.drawImage(state.mapImage, left, top, width, height, 0, 0, width, height);
   applyCropPolygonAlphaMask(ctx, state.cropDraft, left, top, width, height);
 
+  for (const p of [state.gameData.player,...state.gameData.photoSpots]) {
+    p.x -= left;
+    p.y -= top;
+  }
+  if (!pointInPolygon({x:state.gameData.player.x+left,y:state.gameData.player.y+top},state.cropDraft)) {
+    state.gameData.player.x=width/2;
+    state.gameData.player.y=height/2;
+  }
   translateEditDataForCrop(left, top, width, height);
   translateDraftActionsForCrop(left, top, width, height);
   state.cropDraft = [];
   clearActiveDraft();
   await replaceSchoolMapFromCanvas(school, canvas, school.mapImageName || `${safeFileName(school.name)}-map.png`);
-  persistEditData();
   state.structureObjectListKey = "";
   renderEditorState();
   fitImageToView();
@@ -9600,13 +9340,15 @@ async function saveRotationDraft() {
   if (!canvas) return;
 
   const sourceSize = { ...state.mapNaturalSize };
+  for (const p of [state.gameData.player,...state.gameData.photoSpots]) {
+    Object.assign(p,imageToRotatedDisplay(p,rotation,sourceSize));
+  }
   rotateEditData(rotation, sourceSize);
   rotateDraftActions(rotation, sourceSize);
   state.rotationDraft = 0;
   state.rotationDraftSteps = [];
   clearActiveDraft();
   await replaceSchoolMapFromCanvas(school, canvas, school.mapImageName || `${safeFileName(school.name)}-map.png`);
-  persistEditData();
   state.structureObjectListKey = "";
   renderEditorState();
   fitImageToView();
@@ -9726,9 +9468,11 @@ function getStructureObjectInputColor(type, previousType, fallbackColor) {
   return inputColor;
 }
 
-function deleteSelectedStructureObject() {
+async function deleteSelectedStructureObject() {
   const selected = getSelectedStructureObject();
   if (!selected) return;
+  if (!window.confirm("删除「" + selected.name + "」？关联入口将失效，楼内回忆可能无法进入。") ||
+      !await protectProgress(state.selectedSchoolId, "删除建筑")) return;
   const editData = getSelectedEditData();
   editData.structureRegions = editData.structureRegions.filter((region) => region.id !== selected.id);
   editData.judgementStrokes = editData.judgementStrokes.filter((stroke) => stroke.objectId !== selected.id);
@@ -10669,7 +10413,7 @@ function persistEditData() {
   state.editCache.set(school.id, editData);
   markStructureLayerDirty();
   syncSchoolStructureResourceState(school, editData);
-  void putEditData(school.id, editData);
+  rememberEditorWrite(putEditData(school.id, editData));
 }
 
 function syncSchoolStructureResourceState(school, editData) {
@@ -10712,6 +10456,7 @@ function queueDraw() {
 function draw() {
   const canvas = els.mapCanvas;
   const ctx = canvas.getContext("2d");
+  if (!ctx || ctx.isContextLost?.()) return;
   const { width, height, dpr } = state.canvasSize;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
@@ -10765,6 +10510,8 @@ function isFastMapInteraction() {
 }
 
 function drawGameScene(ctx, editData) {
+  showTravelProgress();
+  beginMarkerFrame();
   if (state.gameData.location.kind === "building") {
     drawInteriorScene(ctx);
     return;
@@ -10772,13 +10519,17 @@ function drawGameScene(ctx, editData) {
   const fastDraw = isFastMapInteraction();
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = fastDraw ? "low" : "high";
+  underCampus(ctx,state.view,state.canvasSize.width,state.canvasSize.height);
   drawBaseMapLayer(ctx, fastDraw);
   drawExplorationGridOverlay(ctx);
-  drawGamePhotoMarkers(ctx);
-  drawNearbyBuildingHints(ctx, editData);
+  drawCampusWildlife(ctx);
+  drawFacilities(ctx);
+  if(!placing)drawGamePhotoMarkers(ctx);
+  if (!usesGameMap()) drawNearbyBuildingHints(ctx, editData);
   drawMoveTarget(ctx);
   drawPlayer(ctx);
-  drawGameDepthSortedMapCards(ctx, editData);
+  if (usesGameMap()) pocketOcclusion(ctx);
+  if(!placing)drawGameDepthSortedMapCards(ctx, editData);
 }
 
 function drawExplorationGridOverlay(ctx) {
@@ -10828,6 +10579,7 @@ function drawPhotoSpotMapDot(ctx, spot, screen, options = {}) {
   const scale = Number(options.scale) || 1;
   const active = Boolean(options.active);
   const radius = getPhotoSpotDotRadius(spot, scale, options.fallbackRadius);
+  markerBounds.push({x:screen.x-radius,y:screen.y-radius,w:2*radius,h:2*radius});
   ctx.save();
   ctx.fillStyle = active ? "rgba(226, 118, 77, 0.95)" : "rgba(255, 250, 240, 0.88)";
   ctx.strokeStyle = active ? "#8f3f2d" : "rgba(31, 85, 78, 0.88)";
@@ -10847,7 +10599,7 @@ function drawPhotoSpotMapDot(ctx, spot, screen, options = {}) {
   ctx.font = "900 12px Microsoft YaHei, sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(String(spot?.photos?.length || 0), screen.x, screen.y + 0.5);
+  ctx.fillText(spot?.photos?.length ? String(spot.photos.length) : "✓", screen.x, screen.y + 0.5);
   ctx.restore();
   return radius;
 }
@@ -10943,7 +10695,8 @@ function drawGameDepthSortedMapCards(ctx, editData) {
     });
   }
 
-  cards.sort(compareMapDepthItems).forEach((card) => card.draw());
+  const priority = card => card.id===state.currentNearbyPhotoSpotId ? 4 : card.kind==="photoSpot" ? 3 : card.id===state.journeyHintId ? 2 : nearby.has(card.id) ? 1 : 0;
+  cards.sort((a,b)=>priority(b)-priority(a)||compareMapDepthItems(a,b)).forEach(card=>card.draw());
 }
 
 function compareMapDepthItems(a, b) {
@@ -10954,156 +10707,8 @@ function compareMapDepthItems(a, b) {
   return (Number(a.order) || 0) - (Number(b.order) || 0);
 }
 
-function drawPhotoSpotMarkerCard(ctx, spot, screen, options = {}) {
-  const label = getPhotoSpotDisplayName(spot);
-  const markerScale = getMapAnnotationScale();
-  const firstPhotoEntry = getMapMarkerPhotoEntries(spot).slice(0, 1);
-  const gallery = getMapMarkerGalleryLayout(firstPhotoEntry, {
-    maxThumbWidth: 210,
-    maxThumbHeight: 150
-  });
-  ctx.save();
-  ctx.font = getMapMarkerFont(12, 800, markerScale);
-  const sidePadding = 20 * markerScale;
-  const labelWidth = Math.min(ctx.measureText(label).width + sidePadding, 220 * markerScale);
-  const hasGallery = gallery.width > 0;
-  const countLabel = `${spot.photos?.length || 0}张`;
-  const countWidth = ctx.measureText(countLabel).width + sidePadding;
-  let width = Math.max(92 * markerScale, labelWidth, countWidth, hasGallery ? gallery.width + 18 : 0);
-  const maxWidth = Math.max((options.maxWidth || 230) * markerScale, hasGallery ? gallery.width + 18 : 0);
-  width = Math.min(width, maxWidth);
-  const titleHeight = (hasGallery ? 20 : 26) * markerScale;
-  const height = titleHeight + (hasGallery ? gallery.height + 10 : 18 * markerScale);
-  const x = screen.x - width / 2;
-  const y = screen.y + (options.yOffset || -46) - height;
-  const selected = Boolean(options.selected);
-  ctx.fillStyle = selected ? "rgba(31, 85, 78, 0.94)" : "rgba(255, 250, 240, 0.88)";
-  ctx.strokeStyle = selected ? "rgba(31, 85, 78, 0.38)" : "rgba(31, 85, 78, 0.18)";
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.roundRect(x, y, width, height, 7);
-  ctx.fill();
-  ctx.stroke();
-  ctx.fillStyle = selected ? "#fffaf0" : "#1d2a24";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.font = hasGallery ? getMapMarkerFont(11, 800, markerScale) : ctx.font;
-  ctx.fillText(label, screen.x, y + titleHeight / 2 + 1, width - 10);
-  let cursorY = y + titleHeight;
-  if (hasGallery) {
-    drawMapMarkerGallery(ctx, gallery, screen.x, cursorY + 5, { selected, showLabels: false });
-  } else {
-    ctx.fillStyle = selected ? "rgba(255, 250, 240, 0.82)" : "rgba(31, 85, 78, 0.72)";
-    ctx.font = getMapMarkerFont(10, 800, markerScale);
-    ctx.fillText(countLabel, screen.x, cursorY + 8 * markerScale, width - 10);
-  }
-  ctx.restore();
-}
-
-function drawBuildingMarkerCard(ctx, region, screen, options = {}) {
-  const building = state.gameData.buildings[region.id] || null;
-  const label = getStructureInteractionLabel(region);
-  const markerScale = getMapAnnotationScale();
-  const gallery = getMapMarkerGalleryLayout(getBuildingMapPhotoEntries(building), {
-    hero: true,
-    heroMaxWidth: 286,
-    heroMaxHeight: 182,
-    restMaxWidth: 92,
-    restMaxHeight: 68,
-    restColumns: 3,
-    gap: 6
-  });
-  const people = showMapAnnotations() ? getBuildingPeople(building) : [];
-  const font = options.font || getMapMarkerFont(13, 800, markerScale);
-  ctx.save();
-  ctx.font = font;
-  const sidePadding = 20 * markerScale;
-  const minWidth = 84 * markerScale;
-  const maxTextWidth = (options.maxWidth || 220) * markerScale;
-  const labelWidth = Math.min(ctx.measureText(label).width + sidePadding, maxTextWidth);
-  let width = Math.max(minWidth, labelWidth);
-  const hasGallery = gallery.width > 0;
-  if (hasGallery) width = Math.max(width, gallery.width + 18);
-  if (people.length) width = Math.max(width, 168);
-  const maxWidth = Math.max((options.maxWidth || 320) * markerScale, hasGallery ? gallery.width + 18 : 0);
-  width = Math.min(width, maxWidth);
-  const peopleHeight = people.length ? 28 + Math.ceil(people.length / 2) * 20 : 0;
-  const titleHeight = (hasGallery ? 20 : 26) * markerScale;
-  const height = titleHeight + (hasGallery ? gallery.height + 10 : 0) + peopleHeight;
-  const x = screen.x - width / 2;
-  const y = screen.y - height / 2;
-  const selected = Boolean(options.selected);
-  const nearby = Boolean(options.nearby);
-  ctx.fillStyle = selected ? "rgba(31, 85, 78, 0.94)" : nearby ? "rgba(255, 250, 240, 0.92)" : "rgba(255, 250, 240, 0.84)";
-  ctx.strokeStyle = selected ? "rgba(31, 85, 78, 0.38)" : "rgba(31, 85, 78, 0.18)";
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.roundRect(x, y, width, height, 7);
-  ctx.fill();
-  ctx.stroke();
-  ctx.fillStyle = selected ? "#fffaf0" : "#1d2a24";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.font = hasGallery ? getMapMarkerFont(11, 800, markerScale) : font;
-  ctx.fillText(label, screen.x, y + titleHeight / 2 + 1, width - 10);
-  let cursorY = y + titleHeight;
-  if (hasGallery) {
-    drawMapMarkerGallery(ctx, gallery, screen.x, cursorY + 5, { selected, showLabels: false });
-    cursorY += gallery.height + 12;
-  }
-  if (people.length) {
-    drawPeopleMarkerList(ctx, people, screen.x, cursorY + 4, {
-      maxWidth: width - 12,
-      compact: true,
-      selected,
-      limit: people.length
-    });
-  }
-  ctx.restore();
-}
-
-function getMapAnnotationScale() {
-  return clamp(Number(state.view.scale) || 1, 0.45, 1.15);
-}
-
-function getMapMarkerFont(size, weight = 800, scale = getMapAnnotationScale()) {
-  const scaledSize = clamp(size * scale, 5, size * 1.15);
-  return `${weight} ${scaledSize.toFixed(1)}px Microsoft YaHei, sans-serif`;
-}
-
-function drawPeopleMarkerList(ctx, entries, centerX, y, options = {}) {
-  const visibleEntries = (entries || []).slice(0, options.limit || 4);
-  if (!visibleEntries.length) return 0;
-  const lineHeight = options.compact ? 20 : 24;
-  const columns = visibleEntries.length > 2 ? 2 : 1;
-  const columnWidth = Math.min(92, Math.max(68, (options.maxWidth || 180) / columns));
-  const startX = centerX - (columns * columnWidth) / 2;
-  visibleEntries.forEach((entry, index) => {
-    const col = index % columns;
-    const row = Math.floor(index / columns);
-    const x = startX + col * columnWidth;
-    const rowY = y + row * lineHeight;
-    drawPersonMarker(ctx, entry.person, entry.room, x, rowY, {
-      width: columnWidth - 4,
-      selected: options.selected
-    });
-  });
-  const hiddenCount = Math.max(0, (entries || []).length - visibleEntries.length);
-  if (hiddenCount) {
-    ctx.save();
-    ctx.fillStyle = options.selected ? "rgba(255, 250, 240, 0.88)" : "rgba(31, 85, 78, 0.72)";
-    ctx.font = "800 10px Microsoft YaHei, sans-serif";
-    ctx.textAlign = "right";
-    ctx.textBaseline = "middle";
-    ctx.fillText(`+${hiddenCount}`, centerX + (options.maxWidth || 180) / 2 - 8, y + Math.ceil(visibleEntries.length / columns) * lineHeight - 10);
-    ctx.restore();
-  }
-  return Math.ceil(visibleEntries.length / columns) * lineHeight;
-}
-
 function drawPersonMarker(ctx, person, room, x, y, options = {}) {
   const avatarSize = options.avatarSize || 16;
-  const label = getPersonMarkerLabel(person, room);
   const image = person?.photo ? getCachedPhotoImage(person.photo) : null;
   ctx.save();
   ctx.beginPath();
@@ -11128,75 +10733,34 @@ function drawPersonMarker(ctx, person, room, x, y, options = {}) {
     ctx.textBaseline = "middle";
     ctx.fillText((person?.name || person?.type || "人").slice(0, 1), x + avatarSize / 2, y + avatarSize / 2 + 0.5);
   }
-  ctx.fillStyle = options.selected ? "#fffaf0" : "#1d2a24";
-  ctx.font = "800 10px Microsoft YaHei, sans-serif";
-  ctx.textAlign = "left";
-  ctx.textBaseline = "middle";
-  ctx.fillText(label, x + avatarSize + 4, y + avatarSize / 2, Math.max(24, (options.width || 78) - avatarSize - 5));
-  ctx.restore();
-}
-
-function drawGameLabel(ctx, label, x, y, options = {}) {
-  if (!label) return;
-  const font = options.font || "800 12px Microsoft YaHei, sans-serif";
-  ctx.save();
-  ctx.font = font;
-  const metrics = ctx.measureText(label);
-  const width = Math.min(metrics.width + 18, options.maxWidth || 220);
-  const height = options.height || 24;
-  const selected = Boolean(options.selected);
-  const nearby = Boolean(options.nearby);
-  ctx.fillStyle = selected ? "rgba(31, 85, 78, 0.94)" : nearby ? "rgba(255, 250, 240, 0.90)" : "rgba(255, 250, 240, 0.82)";
-  ctx.strokeStyle = selected ? "rgba(31, 85, 78, 0.36)" : "rgba(31, 85, 78, 0.18)";
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.roundRect(x - width / 2, y - height / 2, width, height, 6);
-  ctx.fill();
-  ctx.stroke();
-  ctx.fillStyle = selected ? "#fffaf0" : "#1d2a24";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(label, x, y, width - 10);
   ctx.restore();
 }
 
 function drawPlayer(ctx) {
-  const player = state.gameData.player;
-  const screen = imageToScreen(player);
-  const radius = Math.max(10, (player.radius || DEFAULT_PLAYER_RADIUS) * state.view.scale);
-  const coreRadius = Math.max(5, radius * PLAYER_COLLISION_RADIUS_FACTOR);
-  const portraitImage = player.portrait ? getCachedPhotoImage(player.portrait) : null;
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(screen.x, screen.y, radius, 0, Math.PI * 2);
-  ctx.fillStyle = "rgba(255, 250, 240, 0.24)";
-  ctx.fill();
-  ctx.strokeStyle = "#1f554e";
-  ctx.lineWidth = Math.max(2, 2.5 * state.view.scale);
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(screen.x, screen.y, coreRadius, 0, Math.PI * 2);
-  ctx.fillStyle = "#8dbf59";
-  ctx.fill();
-  if (portraitImage && isPhotoImageReady(portraitImage)) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(screen.x, screen.y, coreRadius, 0, Math.PI * 2);
-    ctx.clip();
-    drawCoverImage(ctx, portraitImage, screen.x - coreRadius, screen.y - coreRadius, coreRadius * 2, coreRadius * 2);
-    ctx.restore();
-    ctx.beginPath();
-    ctx.arc(screen.x, screen.y, coreRadius, 0, Math.PI * 2);
-    ctx.strokeStyle = "#fffaf0";
-    ctx.lineWidth = Math.max(1.5, 1.5 * state.view.scale);
-    ctx.stroke();
-  }
-  ctx.restore();
+  drawStudent(ctx, imageToScreen(state.gameData.player), state.view.scale);
 }
 
 function drawMoveTarget(ctx) {
   if (!state.moveTarget || state.gameData.location.kind !== "campus") return;
   const screen = imageToScreen(state.moveTarget);
+  const from = imageToScreen(state.gameData.player);
+  const via = hasActiveMoveTargetPath() ? state.moveTargetPath.slice(state.moveTargetPathIndex) : [state.moveTarget];
+  ctx.save();
+  ctx.setLineDash([3,9]);
+  ctx.lineDashOffset = -performance.now()/40;
+  ctx.strokeStyle = "#ffefad";
+  ctx.shadowColor="#5c482e";
+  ctx.shadowBlur=3;
+  ctx.lineWidth=3.6;
+  ctx.lineCap="round";
+  ctx.beginPath();
+  ctx.moveTo(from.x,from.y);
+  for (const waypoint of via) {
+    const point = imageToScreen(waypoint);
+    ctx.lineTo(point.x,point.y);
+  }
+  ctx.stroke();
+  ctx.restore();
   if (screen.x < -40 || screen.y < -40 || screen.x > state.canvasSize.width + 40 || screen.y > state.canvasSize.height + 40) return;
   ctx.save();
   ctx.strokeStyle = "rgba(31, 85, 78, 0.82)";
@@ -11235,29 +10799,29 @@ function drawInteriorScene(ctx) {
   ctx.strokeRect(rect.x, rect.y, rect.width, rect.height);
   ctx.save();
   ctx.beginPath();
-  ctx.rect(rect.x, rect.y, rect.width, rect.height);
+  ctx.rect(0, 0, rect.width, rect.height);
   ctx.clip();
   const rooms = building?.rooms || [];
   if (!rooms.length) {
-    ctx.fillStyle = "#f2eadc";
-    ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
-    ctx.fillStyle = "#1f554e";
-    ctx.font = "900 18px Microsoft YaHei, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(getBuildingDisplayName(region, building), rect.x + rect.width / 2, rect.y + rect.height / 2 - 14, rect.width - 40);
-    ctx.fillStyle = "rgba(31, 85, 78, 0.68)";
-    ctx.font = "800 13px Microsoft YaHei, sans-serif";
-    ctx.fillText("在右侧添加场所后，这里会自动划分室内区域", rect.x + rect.width / 2, rect.y + rect.height / 2 + 18, rect.width - 40);
+    const furnishings=drawInteriorFloorPattern(ctx,rect.x,rect.y,rect.width,rect.height,0);
+    setupIndoorFloor(building,{x:0,y:0,width:1000,height:1000,room:null},furnishings);
+    drawInteriorRoomLabel(ctx,{name:getBuildingDisplayName(region,building)},rect.x,rect.y,rect.width,true);
+    if(campusBlueprint()){
+      drawFixtureAccents(ctx);
+      drawRoomGuide(ctx,null,rect.x,rect.y,rect.width,rect.height);
+    }
   }
   for (const cell of layout.cells) {
     const room = cell.room;
+    if(rect.cell && rect.cell.room!==room)continue;
     const x = rect.x + cell.x * rect.scaleX;
     const y = rect.y + cell.y * rect.scaleY;
     const w = cell.width * rect.scaleX;
     const h = cell.height * rect.scaleY;
     const active = room.id === state.gameData.selectedRoomId;
-    const image = getRepresentativePhotoImage(room);
+    // Built-in scenes are playable even after adding a personal photo.
+    // Player-authored maps keep their original photo backgrounds.
+    const image = campusBlueprint()?null:getRepresentativePhotoImage(room);
     ctx.save();
     ctx.beginPath();
     ctx.rect(x, y, w, h);
@@ -11265,11 +10829,16 @@ function drawInteriorScene(ctx) {
     ctx.fillStyle = active ? "#e8f0e7" : "#f7efe2";
     ctx.fillRect(x, y, w, h);
     if (image && isPhotoImageReady(image)) {
+      if(active)indoorStage=null;
       drawContainImage(ctx, image, x, y, w, h);
       ctx.fillStyle = active ? "rgba(31, 85, 78, 0.18)" : "rgba(255, 250, 240, 0.12)";
       ctx.fillRect(x, y, w, h);
     } else {
-      drawInteriorFloorPattern(ctx, x, y, w, h, cell.index);
+      const furnishings=drawInteriorFloorPattern(ctx, x, y, w, h, cell.index,room);
+      if(active){
+        setupIndoorFloor(building,cell,furnishings);
+        drawFixtureAccents(ctx);
+      }
     }
     ctx.restore();
     ctx.strokeStyle = active ? "#1f554e" : "rgba(31, 85, 78, 0.28)";
@@ -11277,34 +10846,12 @@ function drawInteriorScene(ctx) {
     ctx.strokeRect(x + 0.5, y + 0.5, Math.max(0, w - 1), Math.max(0, h - 1));
     drawInteriorRoomLabel(ctx, room, x, y, w, active);
     drawInteriorRoomEntities(ctx, room, x, y, w, h, active);
+    if(active) drawRoomGuide(ctx,room,x,y,w,h);
   }
   drawInteriorMoveTarget(ctx);
-  drawInteriorPlayer(ctx);
   drawInteriorSpotMarkerCards(ctx);
+  drawInteriorPlayer(ctx);
   ctx.restore();
-  ctx.restore();
-}
-
-function drawInteriorFloorPattern(ctx, x, y, width, height, index) {
-  const colors = ["#f4eadb", "#edf1e5", "#efe7d4", "#e8efe7", "#f1eadf"];
-  ctx.fillStyle = colors[index % colors.length];
-  ctx.fillRect(x, y, width, height);
-  ctx.save();
-  ctx.strokeStyle = "rgba(31, 85, 78, 0.06)";
-  ctx.lineWidth = 1;
-  const step = Math.max(34, Math.min(width, height) / 6);
-  for (let px = x; px <= x + width; px += step) {
-    ctx.beginPath();
-    ctx.moveTo(px, y);
-    ctx.lineTo(px, y + height);
-    ctx.stroke();
-  }
-  for (let py = y; py <= y + height; py += step) {
-    ctx.beginPath();
-    ctx.moveTo(x, py);
-    ctx.lineTo(x + width, py);
-    ctx.stroke();
-  }
   ctx.restore();
 }
 
@@ -11312,48 +10859,78 @@ function drawInteriorRoomLabel(ctx, room, x, y, width, active) {
   const title = getRoomDisplayName(room);
   ctx.save();
   ctx.font = "900 13px Microsoft YaHei, sans-serif";
-  const titleWidth = Math.min(width - 16, Math.max(72, ctx.measureText(title).width + 18));
+  const reserved=active && !state.floorOverview && campusBlueprint()?byId("roomTools")?.offsetWidth||0:0;
+  const available=width-24-reserved;
+  if(available<54 || (state.canvasSize.height<170 && !state.floorOverview)){
+    ctx.restore();return;
+  }
+  const lines=markerCaption(ctx,title,available-18);
+  const titleWidth=Math.min(available,Math.max(72,...lines.map(line=>ctx.measureText(line).width+18)));
+  const labelHeight=lines.length>1?43:28;
   ctx.fillStyle = active ? "rgba(31, 85, 78, 0.92)" : "rgba(255, 250, 240, 0.88)";
   ctx.strokeStyle = active ? "rgba(31, 85, 78, 0.36)" : "rgba(31, 85, 78, 0.16)";
   ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.roundRect(x + 8, y + 8, titleWidth, 28, 6);
+  ctx.roundRect(x + 8, y + 8, titleWidth, labelHeight, 7);
   ctx.fill();
   ctx.stroke();
   ctx.fillStyle = active ? "#fffaf0" : "#1d2a24";
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
-  ctx.fillText(title, x + 17, y + 22, titleWidth - 16);
+  lines.forEach((s,i)=>ctx.fillText(s,x+17,y+22+i*15));
+  markerBounds.push({x:x+8,y:y+8,w:titleWidth,h:labelHeight});
   ctx.restore();
 }
 
 function drawInteriorRoomEntities(ctx, room, x, y, width, height, active) {
-  const people = room?.people || [];
+  const people = (room?.people || []).filter(p=>!active || !p.campusRole || p.campusRole!==campusCategory(peekSelectedBuildingMemory()));
   const items = room?.items || [];
-  const spots = room?.spots || [];
   drawInteriorSpotMarkers(ctx, room, x, y, width, height, active);
+  if(!showMapAnnotations()) return;
   const entries = [
     ...people.map((person) => ({ kind: "person", person })),
     ...items.slice(0, 4).map((item) => ({ kind: "item", item }))
   ].slice(0, 10);
   if (!entries.length) return;
-  const size = Math.max(20, Math.min(34, Math.min(width, height) / 9));
-  const gap = 6;
-  const cols = Math.max(1, Math.min(entries.length, Math.floor((width - 18) / (size + gap))));
+  const size = Math.max(25, Math.min(39, Math.min(width, height) / 7));
+  const gap = 7;
+  const rightInset = x+width>state.canvasSize.width-95 && y+height>state.canvasSize.height-75 ? 172 : 0;
+  const bottomSpace = rightInset && width<245 ? 84 : 17;
+  const usable = width - (bottomSpace>17 ? 0 : rightInset);
+  const cols = Math.max(1, Math.min(entries.length, Math.floor((usable - 18) / (size + gap))));
   const startX = x + 10;
-  const startY = y + height - Math.ceil(entries.length / cols) * (size + gap) - 10;
+  const startY = y + height - Math.ceil(entries.length / cols) * (size + gap) - bottomSpace;
   ctx.save();
   entries.forEach((entry, index) => {
     const col = index % cols;
     const row = Math.floor(index / cols);
     const px = startX + col * (size + gap);
     const py = startY + row * (size + gap);
+    if (py < y+34 || px+size>x+width) return;
+    const isPerson = entry.kind==="person";
+    const selected = active && (isPerson ? entry.person.id===state.gameData.selectedPersonId : entry.item.id===state.gameData.selectedItemId);
+    rounded(ctx,px-3,py-3,size+6,size+6,isPerson?size:9,selected?"#166151":"#fffae6");
+    markerBounds.push({x:px-3,y:py-3,w:size+6,h:size+6});
+    picks.push({x:px-3,y:py-3,w:size+6,h:size+6,title:isPerson?entry.person.name:entry.item.name,open:()=>{
+      stopWalking();
+      if (getSelectedRoom()?.id!==room.id) selectRoom(room.id);
+      selectInteriorInteraction("venue:"+room.id);
+      if (isPerson) selectPerson(entry.person.id);
+      else selectItem(entry.item.id);
+      setRoomTab(isPerson?"people":"items");
+      setSheet("full");
+      queueDraw();
+    }});
     if (entry.kind === "person") {
-      drawPersonMarker(ctx, entry.person, room, px, py, {
-        avatarSize: size,
-        width: size,
-        selected: active
-      });
+      if(entry.person.photo && (entry.person.usePortrait!==false || entry.person.campusRole))drawPersonMarker(ctx,entry.person,room,px,py,{avatarSize:size,width:size,selected});
+      else if(entry.person.campusRole){
+        const id=campusFigure(entry.person.campusRole);
+        rounded(ctx,px,py,size,size,size,"#f7dca0");
+        ctx.save();
+        ctx.beginPath();ctx.arc(px+size/2,py+size/2,size/2,0,Math.PI*2);ctx.clip();
+        drawLocalFigure(ctx,id,px+size/2,py+size*1.97,size*1.95);
+        ctx.restore();
+      }else drawHead(ctx,entry.person,px+size/2,py+size/2,size/2);
     } else {
       const image = getRepresentativePhotoImage(entry.item);
       ctx.beginPath();
@@ -11367,6 +10944,12 @@ function drawInteriorRoomEntities(ctx, room, x, y, width, height, active) {
         ctx.clip();
         drawCoverImage(ctx, image, px, py, size, size);
         ctx.restore();
+      } else if(giftIndex(entry.item)>=0){
+        const id=giftIndex(entry.item);
+        figureFrame(ctx,actorArt("./assets/keepsakes.webp"),4,4,id%4,Math.floor(id/4),px+size/2,py+size,size);
+      } else if(Object.hasOwn(ROOM_GEAR,entry.item.type)){
+        const id=ROOM_GEAR[entry.item.type].id;
+        figureFrame(ctx,actorArt("./assets/campus-rooms.webp"),4,3,id%4,Math.floor(id/4),px+size/2,py+size,size);
       } else {
         ctx.fillStyle = "#1f554e";
         ctx.font = `900 ${Math.max(10, size * 0.42)}px Microsoft YaHei, sans-serif`;
@@ -11425,12 +11008,14 @@ function drawInteriorSpotMarkerCards(ctx) {
   const cards = [];
   for (const cell of layout.cells) {
     const room = cell.room;
+    if(rect.cell && rect.cell.room!==room)continue;
     for (const [index, spot] of (room.spots || []).entries()) {
       const screen = interiorToScreen(spot);
       const scale = Math.min(rect.scaleX, rect.scaleY);
       const marker = getPhotoSpotDotRadius(spot, scale, DEFAULT_PLAYER_RADIUS);
       cards.push({
         kind: "interiorPhotoSpot",
+        selected: selectedSpotKey === `${room.id}:${spot.id}`,
         id: spot.id,
         mapX: spot.x,
         mapY: spot.y,
@@ -11449,51 +11034,19 @@ function drawInteriorSpotMarkerCards(ctx) {
       });
     }
   }
-  cards.sort(compareMapDepthItems).forEach((card) => card.draw());
+  cards.sort((a,b)=>Number(b.selected)-Number(a.selected)||compareMapDepthItems(a,b)).forEach(card=>card.draw());
 }
 
 function drawInteriorPlayer(ctx) {
   const building = getSelectedBuildingMemory();
-  if (!building) return;
-  const player = getInteriorPlayer(building);
-  const screen = interiorToScreen(player);
-  const rect = getInteriorCanvasRect();
-  const radius = Math.max(11, INTERIOR_PLAYER_RADIUS * rect.scale);
-  const coreRadius = Math.max(6, radius * PLAYER_COLLISION_RADIUS_FACTOR);
-  const portraitImage = state.gameData.player.portrait ? getCachedPhotoImage(state.gameData.player.portrait) : null;
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(screen.x, screen.y, radius, 0, Math.PI * 2);
-  ctx.fillStyle = "rgba(255, 250, 240, 0.24)";
-  ctx.fill();
-  ctx.strokeStyle = "#1f554e";
-  ctx.lineWidth = 2.5;
-  ctx.stroke();
-  ctx.beginPath();
-  ctx.arc(screen.x, screen.y, coreRadius, 0, Math.PI * 2);
-  ctx.fillStyle = "#8dbf59";
-  ctx.fill();
-  if (portraitImage && isPhotoImageReady(portraitImage)) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(screen.x, screen.y, coreRadius, 0, Math.PI * 2);
-    ctx.clip();
-    drawCoverImage(ctx, portraitImage, screen.x - coreRadius, screen.y - coreRadius, coreRadius * 2, coreRadius * 2);
-    ctx.restore();
-    ctx.beginPath();
-    ctx.arc(screen.x, screen.y, coreRadius, 0, Math.PI * 2);
-    ctx.strokeStyle = "#fffaf0";
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-  }
-  ctx.restore();
+  if (building) drawStudent(ctx, interiorToScreen(getInteriorPlayer(building)), getInteriorCanvasRect().scale);
 }
 
 function drawInteriorMoveTarget(ctx) {
   if (!state.moveTarget || state.gameData.location.kind !== "building") return;
   const screen = interiorToScreen(state.moveTarget);
   const rect = getInteriorCanvasRect();
-  if (screen.x < rect.x - 30 || screen.y < rect.y - 30 || screen.x > rect.x + rect.width + 30 || screen.y > rect.y + rect.height + 30) return;
+  if (screen.x < -30 || screen.y < -30 || screen.x > rect.width + 30 || screen.y > rect.height + 30) return;
   ctx.save();
   ctx.strokeStyle = "rgba(31, 85, 78, 0.78)";
   ctx.fillStyle = "rgba(255, 250, 240, 0.68)";
@@ -11545,8 +11098,9 @@ function drawMapImageRegion(ctx, sx, sy, sw, sh, dx, dy, dw, dh, fastDraw = fals
   const sourceWidth = Math.min(sx + sw - sourceLeft, ((visibleRight - visibleLeft) / dw) * sw);
   const sourceHeight = Math.min(sy + sh - sourceTop, ((visibleBottom - visibleTop) / dh) * sh);
   if (sourceWidth <= 0 || sourceHeight <= 0) return;
+  const climate=timeScene();
   const preview = state.interactionPreviewCanvas;
-  if (fastDraw && preview.width > 1 && preview.height > 1 && state.interactionPreviewScale > 0) {
+  if (!climate && fastDraw && preview.width > 1 && preview.height > 1 && state.interactionPreviewScale > 0) {
     const scale = state.interactionPreviewScale;
     ctx.drawImage(
       preview,
@@ -11562,7 +11116,7 @@ function drawMapImageRegion(ctx, sx, sy, sw, sh, dx, dy, dw, dh, fastDraw = fals
     return;
   }
   ctx.drawImage(
-    state.mapImage,
+    climate || state.mapImage,
     sourceLeft,
     sourceTop,
     sourceWidth,
@@ -12295,18 +11849,24 @@ function createEmptyEditData() {
 }
 
 function createEmptyGameData() {
-  return structuredClone(DEFAULT_GAME_DATA);
+  return {...structuredClone(DEFAULT_GAME_DATA),life:normalizeLife()};
 }
 
 function normalizeGameData(source) {
   const base = createEmptyGameData();
   if (!source || typeof source !== "object") return base;
+  base.life=normalizeLife(source.life);
   const player = source.player && typeof source.player === "object" ? source.player : {};
   base.player = {
     x: Number.isFinite(Number(player.x)) ? Number(player.x) : 0,
     y: Number.isFinite(Number(player.y)) ? Number(player.y) : 0,
     radius: Number.isFinite(Number(player.radius)) ? clamp(Number(player.radius), 12, 80) : DEFAULT_PLAYER_RADIUS,
     walkSpeed: Number.isFinite(Number(player.walkSpeed)) ? clamp(Number(player.walkSpeed), 80, 1200) : DEFAULT_WALK_SPEED,
+    riding: player.riding===true,
+    transport: player.transport==="bike"?"bike":"scooter",
+    fullBody: player.fullBody===true,
+    look: Number.isInteger(player.look) && playerStyles[player.look] ? player.look : 0,
+    usePortrait: player.usePortrait!==false,
     portrait: normalizePhotoRecord(player.portrait) || null
   };
   const settings = source.settings && typeof source.settings === "object" ? source.settings : {};
@@ -12321,6 +11881,7 @@ function normalizeGameData(source) {
   const locationKind = location.kind === "building" || location.kind === "room" ? "building" : "campus";
   base.location = {
     kind: locationKind,
+    focus: location.focus==="venue"?"venue":location.focus==="interiorSpot"?"interiorSpot":"",
     buildingId: typeof location.buildingId === "string" ? location.buildingId : "",
     roomId: typeof location.roomId === "string" ? location.roomId : ""
   };
@@ -12336,14 +11897,19 @@ function normalizeGameData(source) {
   base.buildings = {};
   for (const [id, building] of Object.entries(buildings)) {
     const normalized = normalizeGameBuilding(building, id);
-    if (normalized) base.buildings[id] = normalized;
+    if (normalized) {
+      recoverFloorLayout(normalized, base.location);
+      base.buildings[id] = normalized;
+    }
   }
+  learnExistingStamps(base);
   migrateLegacyEntrancesToPhotoSpots(base);
   syncPlayerPortraitFromSelfPerson(base);
   return base;
 }
 
 function syncPlayerPortraitFromSelfPerson(gameData) {
+  if (gameData.player.portrait) return;
   for (const building of Object.values(gameData.buildings || {})) {
     for (const room of building.rooms || []) {
       if (!isDormRoom(room)) continue;
@@ -12380,7 +11946,7 @@ function normalizePhotoSpot(source) {
 function normalizePhotoRecord(source) {
   if (!source || typeof source !== "object") return null;
   const resource = source.resource && typeof source.resource === "object" ? source.resource : source;
-  if (!resource.data && !resource.buffer) return null;
+  if (!resource.data && !resource.buffer && !(resource.blob instanceof Blob)) return null;
   return {
     id: typeof source.id === "string" ? source.id : createId("photo"),
     name: typeof source.name === "string" ? source.name : resource.name || "photo",
@@ -12393,7 +11959,8 @@ function normalizePhotoRecord(source) {
       width: Number.isFinite(Number(resource.width || source.width)) ? Math.max(1, Math.round(Number(resource.width || source.width))) : 0,
       height: Number.isFinite(Number(resource.height || source.height)) ? Math.max(1, Math.round(Number(resource.height || source.height))) : 0,
       data: resource.data || "",
-      buffer: resource.buffer || null
+      buffer: resource.buffer || null,
+      blob: resource.blob instanceof Blob ? resource.blob : null
     },
     original: normalizePhotoOriginal(source.original),
     capturedAt: typeof source.capturedAt === "string" ? source.capturedAt : (typeof source.createdAt === "string" ? source.createdAt : new Date().toISOString()),
@@ -12423,6 +11990,8 @@ function normalizeGameBuilding(source, fallbackId) {
     id: fallbackId,
     customName: "",
     category: "other",
+    visitedAt: "",
+    exteriorRecorded: false,
     photos: [],
     activePhotoIndex: 0,
     mapPhotoLimit: DEFAULT_BUILDING_MAP_PHOTO_LIMIT,
@@ -12436,11 +12005,15 @@ function normalizeGameBuilding(source, fallbackId) {
   return {
     id: typeof source.id === "string" ? source.id : fallbackId,
     customName: typeof source.customName === "string" ? source.customName : "",
-    category: BUILDING_CATEGORY_RULES[source.category] ? source.category : "other",
+    category: Object.hasOwn(BUILDING_CATEGORY_RULES,source.category) ? source.category : "other",
+    visitedAt: typeof source.visitedAt==="string" ? source.visitedAt : "",
+    exteriorRecorded: source.exteriorRecorded===true || (Array.isArray(source.photos) && source.photos.length>0),
     photos: Array.isArray(source.photos) ? source.photos.map(normalizePhotoRecord).filter(Boolean) : [],
     activePhotoIndex: Number.isFinite(Number(source.activePhotoIndex)) ? Math.max(0, Math.floor(Number(source.activePhotoIndex))) : 0,
     mapPhotoLimit: Number.isFinite(Number(source.mapPhotoLimit)) ? clamp(Math.floor(Number(source.mapPhotoLimit)), 1, 12) : DEFAULT_BUILDING_MAP_PHOTO_LIMIT,
     interiorPlayer: normalizeInteriorPlayer(source.interiorPlayer),
+    floorColumns: Number.isInteger(source.floorColumns) && source.floorColumns>0 && source.floorColumns<=72 &&
+      source.rooms?.length>5 && Math.ceil(source.rooms.length/source.floorColumns)<=72 ? source.floorColumns : 0,
     entrances: Array.isArray(source.entrances) ? source.entrances.map(normalizeEntrance).filter(Boolean) : [],
     rooms: Array.isArray(source.rooms) ? source.rooms.map(normalizeRoom).filter(Boolean) : [],
     capturedAt: typeof source.capturedAt === "string" ? source.capturedAt : (typeof source.createdAt === "string" ? source.createdAt : new Date().toISOString()),
@@ -12525,6 +12098,8 @@ function normalizeRoom(source) {
     name: typeof source.name === "string" ? source.name : "",
     type,
     relation: type === "寝室" && typeof source.relation === "string" ? source.relation : "",
+    magnet: encounters.some(e=>e.zone===source.magnet)?source.magnet:"",
+    activities: Object.keys(recessGames).filter(k=>Array.isArray(source.activities)&&source.activities.includes(k)),
     photos: Array.isArray(source.photos) ? source.photos.map(normalizePhotoRecord).filter(Boolean) : [],
     activePhotoIndex: Number.isFinite(Number(source.activePhotoIndex)) ? Math.max(0, Math.floor(Number(source.activePhotoIndex))) : 0,
     activeSpotId: typeof source.activeSpotId === "string" ? source.activeSpotId : "",
@@ -12564,6 +12139,11 @@ function normalizePerson(source) {
     description: typeof source.description === "string" ? source.description : "",
     photo: normalizePhotoRecord(source.photo) || null,
     portrait: normalizePhotoRecord(source.portrait) || null,
+    look: styleIndex(source.look),
+    usePortrait: source.usePortrait!==false,
+    fullBody: source.fullBody===true,
+    ...normalizeFriend(source),
+    campusRole: typeof source.campusRole==="string" && Object.hasOwn(BUILDING_CATEGORY_RULES,source.campusRole) ? source.campusRole : "",
     chat: Array.isArray(source.chat) ? source.chat.map(normalizeChatMessage).filter(Boolean) : [],
     createdAt: typeof source.createdAt === "string" ? source.createdAt : new Date().toISOString(),
     updatedAt: typeof source.updatedAt === "string" ? source.updatedAt : new Date().toISOString()
@@ -12576,6 +12156,8 @@ function normalizeMemoryItem(source) {
     id: typeof source.id === "string" ? source.id : createId("item"),
     name: typeof source.name === "string" ? source.name : "",
     type: typeof source.type === "string" ? source.type : "物品",
+    givenBy: typeof source.givenBy==="string" ? source.givenBy : "",
+    giftArt:giftIndex(source),
     description: typeof source.description === "string" ? source.description : "",
     photos: Array.isArray(source.photos) ? source.photos.map(normalizePhotoRecord).filter(Boolean) : [],
     activePhotoIndex: Number.isFinite(Number(source.activePhotoIndex)) ? Math.max(0, Math.floor(Number(source.activePhotoIndex))) : 0,
@@ -12591,6 +12173,8 @@ function normalizeChatMessage(source) {
   return {
     id: typeof source.id === "string" ? source.id : createId("chat"),
     from: source.from === "me" ? "me" : "person",
+    mode: source.mode==="api" ? "api" : "local",
+    fromMemo: source.fromMemo===true,
     text,
     createdAt: typeof source.createdAt === "string" ? source.createdAt : new Date().toISOString()
   };
@@ -12934,7 +12518,7 @@ async function loadAlbumSettings() {
     permission,
     rootName: settings.rootName || handle.name || "游戏资料库",
     status: permission === "granted" ? "connected" : "needs-permission",
-    message: permission === "granted" ? "游戏资料库已连接。" : "浏览器需要重新授权游戏资料库。"
+    message: permission === "granted" ? "已连接。手动保存后，本次游玩将自动同步。" : "浏览器需要重新授权游戏资料库。"
   };
   renderAlbumStatus();
 }
@@ -12991,6 +12575,7 @@ async function requestPersistentStorage() {
 }
 
 async function chooseAlbumFolder() {
+  if (state.album.syncRunning || localSave.importing) return;
   if (!isAlbumModeSupported()) {
     state.album.supported = false;
     state.album.status = "unsupported";
@@ -13015,10 +12600,7 @@ async function chooseAlbumFolder() {
         : "没有获得写入权限，暂时使用浏览器存储。"
     };
     await saveAlbumSettings();
-    if (state.album.enabled) {
-      await restoreMissingSchoolsFromLibrary();
-      await syncLibraryFromBrowser({ manual: true });
-    }
+    await checkLibraryConnection();
   } catch (error) {
     if (error?.name !== "AbortError") {
       console.warn("选择资料库失败:", error);
@@ -13042,14 +12624,12 @@ async function reconnectAlbumFolder() {
     ? (persisted ? "游戏资料库已重新授权。" : "游戏资料库已重新授权，浏览器仍可能要求再次确认。")
     : "仍未获得游戏资料库写入权限。";
   await saveAlbumSettings();
-  if (state.album.enabled) {
-    await restoreMissingSchoolsFromLibrary();
-    await syncLibraryFromBrowser({ manual: true });
-  }
+  await checkLibraryConnection();
   renderAlbumStatus();
 }
 
 async function forgetAlbumFolder() {
+  pauseLibrary();
   state.album = {
     ...state.album,
     handle: null,
@@ -13074,11 +12654,18 @@ function renderAlbumStatus() {
     checking: "检测中"
   };
   els.albumStatus.textContent = labels[album.status] || "未设置";
+  els.albumChooseButton.hidden = !album.supported;
+  for (const button of [els.libraryOpenButton,els.librarySyncButton,els.libraryRestoreButton,els.albumForgetButton]) {
+    button.hidden = !album.handle;
+  }
+  els.albumReconnectButton.hidden = !album.handle || (album.status==="connected" && album.enabled);
   els.albumStatus.dataset.status = album.status || "not-set";
   const syncText = album.syncMessage ? ` ${album.syncMessage}` : "";
-  els.albumDescription.textContent = `${album.message || "地图、结构、照片原图和游戏数据可同步到本机文件夹。"}${syncText}`;
+  const description = album.message==="还没有设置游戏资料库。" ?
+    "选择本机文件夹，备份校区、进度和新照片的原图。" : album.message;
+  els.albumDescription.textContent = `${description || "地图、结构、照片原图和游戏数据可同步到本机文件夹。"}${syncText}`;
   if (els.albumChooseButton) {
-    els.albumChooseButton.disabled = !album.supported;
+    els.albumChooseButton.disabled = !album.supported || album.syncRunning;
     els.albumChooseButton.textContent = album.handle ? "更换资料库" : "选择资料库";
   }
   if (els.libraryOpenButton) {
@@ -13086,7 +12673,7 @@ function renderAlbumStatus() {
     els.libraryOpenButton.textContent = album.browserOpen ? "收起资料库" : "打开资料库";
   }
   if (els.albumReconnectButton) {
-    els.albumReconnectButton.disabled = !album.supported || !album.handle;
+    els.albumReconnectButton.disabled = !album.supported || !album.handle || album.syncRunning;
   }
   if (els.librarySyncButton) {
     els.librarySyncButton.disabled = !album.supported || !album.handle || album.syncRunning;
@@ -13097,7 +12684,7 @@ function renderAlbumStatus() {
     els.libraryRestoreButton.textContent = album.syncRunning ? "读取中" : "从资料库恢复";
   }
   if (els.albumForgetButton) {
-    els.albumForgetButton.disabled = !album.handle;
+    els.albumForgetButton.disabled = !album.handle || album.syncRunning;
   }
   renderLibraryBrowser();
 }
@@ -13143,6 +12730,9 @@ function openDatabase() {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
+      for (const store of [MEDIA_STORE, BACKUP_STORE]) {
+        if (!db.objectStoreNames.contains(store)) db.createObjectStore(store);
+      }
       if (!db.objectStoreNames.contains(MAP_IMAGE_STORE)) {
         db.createObjectStore(MAP_IMAGE_STORE);
       }
@@ -13162,7 +12752,11 @@ function openDatabase() {
         db.createObjectStore(APP_SETTINGS_STORE);
       }
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onblocked = () => setGameNotice("请先关闭其他打开的校园回忆录页面，再继续载入。");
+    request.onsuccess = () => {
+      request.result.onversionchange = () => request.result.close();
+      resolve(request.result);
+    };
     request.onerror = () => reject(request.error);
   });
 }
@@ -13183,7 +12777,7 @@ async function putMapImage(schoolId, file) {
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error);
   });
-  scheduleLibrarySync();
+  scheduleLibrarySync({ schoolId });
   const size = await readImageNaturalSize(file);
   return {
     name: record.name,
@@ -13229,7 +12823,7 @@ function putEditData(schoolId, editData) {
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error);
-  }).then(() => scheduleLibrarySync());
+  }).then(() => scheduleLibrarySync({ schoolId }));
 }
 
 function getEditData(schoolId) {
@@ -13266,7 +12860,7 @@ function migrateStoredEditData() {
 
 function putPeopleData(schoolId, data) {
   if (!state.db) return Promise.resolve();
-  return putStoreValue(PEOPLE_DATA_STORE, schoolId, data || null).then(() => scheduleLibrarySync());
+  return putStoreValue(PEOPLE_DATA_STORE, schoolId, data || null).then(() => scheduleLibrarySync({ schoolId }));
 }
 
 function getPeopleData(schoolId) {
@@ -13276,7 +12870,7 @@ function getPeopleData(schoolId) {
 
 function putExtraImages(schoolId, records) {
   if (!state.db) return Promise.resolve();
-  return putStoreValue(EXTRA_IMAGES_STORE, schoolId, records || []).then(() => scheduleLibrarySync());
+  return putStoreValue(EXTRA_IMAGES_STORE, schoolId, records || []).then(() => scheduleLibrarySync({ schoolId }));
 }
 
 function getExtraImages(schoolId) {
@@ -13284,14 +12878,21 @@ function getExtraImages(schoolId) {
   return getStoreValue(EXTRA_IMAGES_STORE, schoolId).then((records) => Array.isArray(records) ? records : []);
 }
 
-function putGameData(schoolId, data) {
-  if (!state.db) return Promise.resolve();
-  return putStoreValue(GAME_DATA_STORE, schoolId, normalizeGameData(data)).then(() => scheduleLibrarySync());
+async function putGameData(schoolId, data) {
+  const packed = packLocalGame(schoolId, data);
+  await writeTransaction([GAME_DATA_STORE, MEDIA_STORE], tx => {
+    // The check and both writes participate in the same serialised IDB
+    // transaction. Aborting it also rolls back newly-added photo assets.
+    guardProgress(tx,schoolId,packed.expected);
+    packed.write(tx);
+  });
+  packed.committed();
+  scheduleLibrarySync({ schoolId });
 }
 
 function getGameData(schoolId) {
   if (!state.db) return Promise.resolve(createEmptyGameData());
-  return getStoreValue(GAME_DATA_STORE, schoolId).then((data) => normalizeGameData(data));
+  return readLocalGame(schoolId);
 }
 
 function putStoreValue(storeName, key, value) {
@@ -13334,6 +12935,8 @@ async function importStructureFile(schoolId, file) {
 async function importStructureObject(schoolId, editData, name) {
   const school = state.schools.find((item) => item.id === schoolId);
   if (!school) return;
+  if (school.structureName && (!confirm("替换现有结构图？建筑编号改变时，旧入口可能无法进入。") ||
+      !await protectProgress(schoolId, "替换结构图"))) return;
   const normalized = normalizeEditData(editData || createEmptyEditData());
   await putEditData(schoolId, normalized);
   state.editCache.set(schoolId, normalized);
@@ -13429,22 +13032,29 @@ async function importExtraImageFiles(schoolId, files) {
 async function deleteSelectedSchool() {
   if (state.dialogSelection.mode !== "manage" || !state.dialogSelection.schoolId) return;
   const schoolId = state.dialogSelection.schoolId;
-  await deleteStoreValue(MAP_IMAGE_STORE, schoolId);
-  await deleteStoreValue(EDIT_DATA_STORE, schoolId);
-  await deleteStoreValue(PEOPLE_DATA_STORE, schoolId);
-  await deleteStoreValue(EXTRA_IMAGES_STORE, schoolId);
-  await deleteStoreValue(GAME_DATA_STORE, schoolId);
+  if(!await flushProgress())return;
+  const backup = await captureCheckpoint(schoolId,"删除整个校区和全部回忆",checkpointStores);
+  if(!backup)return;
+  const next = state.schools.filter(s=>s.id!==schoolId);
+  // Keep the recovery point and the removal in the same transaction.
+  await writeTransaction([...checkpointStores,APP_SETTINGS_STORE,BACKUP_STORE,MEDIA_STORE], tx => {
+    writeCheckpoint(tx,backup);
+    for (const store of checkpointStores) tx.objectStore(store).delete(schoolId);
+    journalSchoolChanges(tx,[],[schoolId]);
+  });
+  await refreshCheckpoints();
+  void pruneMedia(schoolId).catch(console.warn);
   const cachedUrl = state.mapImageUrls.get(schoolId);
   if (cachedUrl) URL.revokeObjectURL(cachedUrl);
   state.mapImageUrls.delete(schoolId);
   state.editCache.delete(schoolId);
   state.gameCache.delete(schoolId);
-  state.schools = state.schools.filter((school) => school.id !== schoolId);
+  state.schools = next;
   if (state.selectedSchoolId === schoolId) {
     state.selectedSchoolId = state.schools[0]?.id || null;
     saveCurrentSchoolId(state.selectedSchoolId);
   }
-  saveSchools();
+  await finishSchoolJournal();
   chooseNewSchoolPanel();
   await renderAll({ fit: true });
   if (!els.schoolDialog.open) return;
@@ -13468,8 +13078,8 @@ async function deleteMapResource() {
   school.mapImageStored = false;
   saveSchools();
   renderSchoolDialogPanels();
-  if (state.selectedSchoolId === school.id) await renderAll({ fit: true });
   await deleteStoreValue(MAP_IMAGE_STORE, school.id);
+  if (state.selectedSchoolId === school.id) await renderAll({ fit: true });
 }
 
 async function deleteStructureResource() {
@@ -13555,6 +13165,10 @@ async function exportSchoolPackage(schoolId) {
     version: 1,
     exportedAt: new Date().toISOString(),
     school: {
+      artEdition: school.artEdition||0,
+      layoutKey: school.layoutKey || "",
+      officialId: school.officialId,
+      editedBase: school.editedBase===true,
       name: school.name,
       mapImageName: school.mapImageName,
       mapMeta: getSchoolMapMetaForExport(school),
@@ -13565,7 +13179,7 @@ async function exportSchoolPackage(schoolId) {
     },
     mapImage: mapBlob ? await blobToResourceRecord(mapBlob, school.mapImageName || "map-image") : null,
     editData: await getEditData(schoolId),
-    gameData: await getGameData(schoolId),
+    gameData: await portableGame(schoolId),
     peopleData: await getPeopleData(schoolId),
     extraImages: await getExtraImages(schoolId)
   };
@@ -13579,6 +13193,14 @@ async function importSchoolPackageFile(file, options = {}) {
     chooseNewSchoolPanel();
     return;
   }
+  const knownCampus = OFFICIAL_CATALOG.find(c => file?.name === c.id+".campus-memoir.json");
+  const source = options.officialId || data.school?.officialId || knownCampus?.id || "";
+  const local = source && state.schools.find(s => s.officialId===source);
+  if (local && options.officialId) {
+    await enterSchool(local.id);
+    return local;
+  }
+  if (local && !window.confirm("本机已有「"+local.name+"」。是否另存一个独立副本？取消后保留原校区。")) return local;
   const report = typeof options.onProgress === "function" ? options.onProgress : null;
   const reportImport = (message, percent) => {
     if (!report) return;
@@ -13594,6 +13216,10 @@ async function importSchoolPackageFile(file, options = {}) {
   const id = createId("school");
   const school = {
     id,
+    officialId: local ? "" : source,
+    layoutKey: local?source:typeof data.school?.layoutKey==="string"?data.school.layoutKey:"",
+    editedBase: data.school?.editedBase===true,
+    artEdition: Number.isSafeInteger(data.school?.artEdition)?data.school.artEdition:0,
     name: data.school?.name || file.name.replace(/\.campus-memoir\.json$/i, ""),
     mapImageName: data.school?.mapImageName || data.mapImage?.name || "",
     mapMeta: normalizeMapMeta(data.school?.mapMeta),
@@ -13603,28 +13229,18 @@ async function importSchoolPackageFile(file, options = {}) {
     peopleFileName: data.school?.peopleFileName || (data.peopleData ? "导入人物" : ""),
     createdAt: data.school?.createdAt || new Date().toISOString()
   };
+  if (local) school.name += "（副本）";
+  let map = null;
   if (data.mapImage) {
-    reportImport("正在写入大地图图片...", 78);
-    await putMapImageRecord(id, data.mapImage);
-    if (!school.mapMeta) {
-      reportImport("正在读取地图尺寸...", 84);
-      const blob = resourceRecordToBlob(data.mapImage);
-      if (blob) {
-        const mapFile = new File([blob], school.mapImageName || data.mapImage.name || "map-image", { type: blob.type || data.mapImage.type || "application/octet-stream" });
-        school.mapMeta = await createMapMetaFromFile(mapFile);
-      }
-    }
+    reportImport("正在读取大地图…",78);
+    map = resourceRecordToBlob(data.mapImage);
+    if (!map?.size) throw new Error("地图数据为空");
+    const size = await readImageNaturalSize(map);
+    if (!size.width || !size.height) throw new Error("地图无法解码");
+    school.mapMeta = { ...school.mapMeta,...size,name:school.mapImageName,type:map.type,size:map.size };
   }
-  reportImport("正在写入地图结构...", 88);
-  await putEditData(id, normalizeEditData(extractStructureResource(data.editData).editData));
-  reportImport("正在写入游戏数据...", 91);
-  await putGameData(id, normalizeGameData(data.gameData));
-  reportImport("正在写入人物关系...", 94);
-  await putPeopleData(id, data.peopleData || null);
-  reportImport("正在写入附属图片...", 97);
-  await putExtraImages(id, Array.isArray(data.extraImages) ? data.extraImages : []);
-  state.schools.push(school);
-  saveSchools();
+  reportImport("正在保存地图与回忆…",90);
+  await insertSchool(school,map,extractStructureResource(data.editData).editData,data.gameData,data.peopleData,data.extraImages);
   if (!options.keepDownloadPanel) state.dialogSelection = { mode: "manage", schoolId: id };
   if (options.stayInDialog) {
     renderSchoolList();
@@ -13660,22 +13276,11 @@ async function blobToResourceRecord(blob, name) {
 
 function resourceRecordToBlob(record) {
   if (!record) return null;
+  if (record.blob instanceof Blob) return record.blob;
   if (record.buffer) return normalizeStoredMapImage(record);
   if (!record.data) return null;
   const bytes = base64ToUint8Array(record.data);
   return new Blob([bytes], { type: record.type || "application/octet-stream" });
-}
-
-function putMapImageRecord(schoolId, record) {
-  const blob = resourceRecordToBlob(record);
-  if (!blob) return Promise.resolve();
-  return blob.arrayBuffer().then((buffer) => putStoreValue(MAP_IMAGE_STORE, schoolId, {
-    version: 2,
-    name: record.name || "map-image",
-    type: record.type || blob.type || "application/octet-stream",
-    size: blob.size || buffer.byteLength,
-    buffer
-  }));
 }
 
 function blobToBase64(blob) {

@@ -2,85 +2,165 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>校园回忆录</title>
     <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg?v=20260618a" />
-    <link rel="stylesheet" href="./src/styles.css?v=20260622a" />
+    <meta name="theme-color" content="#f9f4e6" />
+    <link rel="stylesheet" href="./src/styles.css?v=20261229d" />
+    <link rel="stylesheet" href="./src/campus.css?v=20261229d" />
+    <link rel="stylesheet" href="./src/fieldbook.css?v=20261229d" />
+    <link rel="stylesheet" href="./src/life.css?v=20261229d" />
+    <link rel="stylesheet" href="./src/fieldnotes.css?v=20261229d" />
   </head>
-  <body>
+  <body class="at-home">
+    <main class="welcome" id="welcome" aria-label="选择校园">
+      <section class="cover-page">
+        <figure class="cover-art">
+          <img src="./docs/game-cover.webp" alt="校园回忆录，翻开的纪念册与校园里的毕业合照" fetchpriority="high">
+        </figure>
+        <p class="cover-caption"><i data-icon="trail"></i> 把那几张照片放回拍下它们的地方。</p>
+      </section>
+      <section class="directory">
+        <div class="directory-head">
+          <span class="folio"><i data-icon="book"></i> 校园回忆录</span>
+          <button type="button" class="bare" id="homeInfo"><i data-icon="settings"></i> 设置</button>
+        </div>
+        <div class="home-index">
+          <div id="localSchools" hidden></div>
+          <h1 id="welcomeTitle">从哪里出发？</h1>
+          <button id="firstLook" class="bare" type="button" aria-haspopup="dialog" hidden></button>
+          <section id="storyMaps" aria-label="内置校园">
+            <div id="storyList" class="campus-list"></div>
+            <div id="storyNote" role="status">选一处出发，随时都能回来。</div>
+          </section>
+        </div>
+        <footer class="directory-footer">
+          <button type="button" class="bare" id="newCampus" hidden><i data-icon="plus"></i> 新建学校</button>
+          <button type="button" class="bare" id="manageCampus"><i data-icon="folder"></i> 导入与管理</button>
+        </footer>
+        <small class="map-credit">游戏化校景 · 地图数据 © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap 贡献者</a></small>
+      </section>
+    </main>
     <div class="app-shell">
       <header class="topbar">
         <div class="topbar-left">
-          <button class="school-button" id="schoolButton" type="button">选择学校</button>
-          <button class="secondary-button compact" id="gameInfoButton" type="button" aria-expanded="false">信息与设置</button>
+          <button id="leaveBuilding" class="bare" type="button" hidden><i data-icon="back"></i> 回校</button>
+          <button id="homeButton" type="button" class="wordmark" title="回到封面" aria-label="回到封面"><i data-icon="book"></i><span>校园回忆录</span></button>
+          <button class="school-button" id="schoolButton" type="button"><span id="headerCampus">选择学校</span><i data-icon="down"></i></button>
         </div>
         <div class="topbar-actions">
-          <button class="primary-button compact" id="editorToggleButton" type="button">进入地图编辑</button>
+          <button id="timeButton" class="bare" type="button" aria-haspopup="dialog" hidden>时光</button>
+          <button id="journeyButton" class="bare" type="button" aria-haspopup="dialog" hidden><i data-icon="trail"></i><span>旅程</span><b id="journeyCount"></b></button>
+          <button id="saveState" class="bare" type="button" title="本机保存状态">已存本机</button>
+          <button class="bare" id="editorToggleButton" hidden type="button" aria-label="进入地图编辑">进入地图编辑</button>
+          <button class="bare" id="gameInfoButton" type="button" aria-expanded="false" title="信息与设置" aria-label="信息与设置"><i data-icon="settings"></i><span>设置</span></button>
         </div>
       </header>
 
       <section class="game-info-panel" id="gameInfoPanel" aria-label="信息与设置" aria-modal="true" role="dialog" hidden>
         <div class="game-info-dialog">
           <div class="game-info-head">
-            <strong>信息与设置</strong>
-            <button class="secondary-button compact" id="gameInfoCloseButton" type="button">收起</button>
+            <strong><i data-icon="settings"></i>信息与设置</strong>
+            <button class="bare modal-x" id="gameInfoCloseButton" type="button" aria-label="关闭设置"><i data-icon="close"></i></button>
           </div>
           <div class="game-info-tabs" role="tablist" aria-label="信息与设置分类">
-            <button class="game-info-tab active" id="gameInfoTabAuthor" data-game-info-tab="author" role="tab" aria-controls="gameInfoPageAuthor" aria-selected="true" type="button">作者</button>
-            <button class="game-info-tab" id="gameInfoTabInfo" data-game-info-tab="info" role="tab" aria-controls="gameInfoPageInfo" aria-selected="false" type="button">信息</button>
-            <button class="game-info-tab" id="gameInfoTabStats" data-game-info-tab="stats" role="tab" aria-controls="gameInfoPageStats" aria-selected="false" type="button">统计</button>
+            <button class="game-info-tab active" id="gameInfoTabInfo" data-game-info-tab="info" role="tab" aria-controls="gameInfoPageInfo" aria-selected="true" type="button"><i data-icon="save"></i>存档</button>
+            <button class="game-info-tab" id="gameInfoTabHelp" data-game-info-tab="help" role="tab" aria-controls="gameInfoPageHelp" aria-selected="false" type="button"><i data-icon="book"></i>玩法</button>
+            <button class="game-info-tab" id="gameInfoTabStats" data-game-info-tab="stats" role="tab" aria-controls="gameInfoPageStats" aria-selected="false" type="button"><i data-icon="trail"></i>统计</button>
+            <button class="game-info-tab" id="gameInfoTabAuthor" data-game-info-tab="author" role="tab" aria-controls="gameInfoPageAuthor" aria-selected="false" type="button"><i data-icon="people"></i>作者</button>
           </div>
           <div class="game-info-content">
-            <div class="game-info-page author-page" id="gameInfoPageAuthor" data-game-info-page="author" role="tabpanel" aria-labelledby="gameInfoTabAuthor">
+            <div class="game-info-page author-page" id="gameInfoPageAuthor" data-game-info-page="author" role="tabpanel" aria-labelledby="gameInfoTabAuthor" hidden>
+              <div class="author-print"><img src="./docs/game-cover.webp" alt="校园回忆录" loading="lazy"></div>
               <article class="game-info-card author-card">
                 <p class="author-inline"><strong>作者</strong><a href="https://xhslink.com/m/A2DFslJF4mb" target="_blank" rel="noreferrer">落星峦</a></p>
                 <p class="author-inline"><a href="https://kw66.github.io/games/" target="_blank" rel="noreferrer">作者游戏合集</a></p>
               </article>
+              <article class="game-info-card"><p>游戏地图采用 <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap 贡献者</a> 数据，按 ODbL 1.0 共享。<a href="./src/geography.js" target="_blank" rel="noreferrer">地图数据</a> · <a href="./docs/maps.md" target="_blank" rel="noreferrer">绘制说明</a></p></article>
               <article class="game-info-card project-card">
                 <p><a href="https://github.com/kw66/campus-memoir" target="_blank" rel="noreferrer"><span>项目地址</span><em>（求个star⭐）</em></a></p>
                 <p><a href="https://kw66.github.io/games/xhs/#campus-memoir" target="_blank" rel="noreferrer"><span>小红书交流帖</span><em>（求点赞❤️）</em></a></p>
               </article>
             </div>
-            <div class="game-info-page info-page" id="gameInfoPageInfo" data-game-info-page="info" role="tabpanel" aria-labelledby="gameInfoTabInfo" hidden>
+            <div class="game-info-page info-page" id="gameInfoPageInfo" data-game-info-page="info" role="tabpanel" aria-labelledby="gameInfoTabInfo">
+              <article class="game-info-card local-card">
+                <h2><i data-icon="save"></i>本机进度</h2>
+                <p>进度保存在当前浏览器。等到「已存本机」再关页，清理浏览器数据前记得备份。</p>
+                <details id="checkpoints" hidden></details>
+              </article>
+              <article class="game-info-card">
+                <button type="button" class="bare chat-config" id="openCharacter" hidden><i data-icon="people"></i>我的形象<span>换装与头像</span><i data-icon="next"></i></button>
+                <button type="button" class="bare chat-config" id="openDialogueSettings"><i data-icon="chat"></i>人物对话<span id="dialogueMode">离线</span><i data-icon="next"></i></button>
+              </article>
               <article class="game-info-card album-card">
                 <div class="album-card-head">
-                  <h2>游戏资料库</h2>
+                  <h2><i data-icon="folder"></i>游戏资料库</h2>
                   <span class="album-status" id="albumStatus">检测中</span>
                 </div>
                 <p id="albumDescription">地图、结构、照片原图和游戏数据可同步到本机文件夹。</p>
                 <div class="album-actions">
                   <button class="secondary-button compact" id="albumChooseButton" type="button">选择资料库</button>
                   <button class="secondary-button compact" id="libraryOpenButton" type="button">打开资料库</button>
-                  <button class="secondary-button compact" id="albumReconnectButton" type="button">重连</button>
+                  <button class="secondary-button compact" id="albumReconnectButton" type="button">重新连接</button>
                   <button class="secondary-button compact" id="librarySyncButton" type="button">保存到资料库</button>
                   <button class="secondary-button compact" id="libraryRestoreButton" type="button">从资料库恢复</button>
-                  <button class="secondary-button compact danger" id="albumForgetButton" type="button">关闭</button>
+                  <button class="secondary-button compact danger" id="albumForgetButton" type="button">断开连接</button>
                 </div>
                 <div class="library-browser" id="libraryBrowser" hidden></div>
               </article>
+            </div>
+            <div class="game-info-page" id="gameInfoPageHelp" data-game-info-page="help" role="tabpanel" aria-labelledby="gameInfoTabHelp" hidden>
               <article class="game-info-card rules-card">
-                <h2>规则说明</h2>
+                <h2>漫游指南</h2>
                 <details open>
+                  <summary>第一次来，先去哪儿？</summary>
+                  <p>点手记里的下一站，跟着金色标记走。也可以在「旅程 → 选地点」搜「东区 篮球场」。路上能换车、改道或停下。到访三处，选过一个场所，和一个人聊过天，就能领到校园明信片。之后想去哪儿，随你。</p>
+                </details>
+                <details>
+                  <summary>怎么换校区、换季节？</summary>
+                  <p>点左上角校区名看中科大校园地图。东、中、西区可以步行，也能坐校车，高新坐校车直达。点右上角的太阳或月亮换季节和昼夜，可以跟随设备时间。没有倒计时。</p>
+                </details>
+                <details>
+                  <summary>没有照片也能玩吗？</summary>
+                  <p>可以。走到喜欢的地方点「打卡」，位置就记下了。以后在「旅程 → 回访」里找地点、人物或物品，点路线图标回到那里，点「补图」添照片。补图后，内置校园里的家具和座位都还在。想指定一扇门，在门口打卡后打开「打卡点管理」设置入口。</p>
+                </details>
+                <details>
+                  <summary>怎么拍到小动物？</summary>
+                  <p>翻开「旅程 → 偶遇」，读一封邀约，再跟着路线出发。拖动游戏里的画面取景，按快门或点「帮我拍」。写一句话，收进手记。每个校区能留一张，重拍后确认替换才会换掉旧画片。</p>
+                </details>
+                <details>
+                  <summary>房间里能做什么？</summary>
+                  <p>进门就能点人物和家具。点床位、书桌或长椅，记下常用座位，下回从「旅程 → 回访」直达。点冰箱贴上画片，点无人机俯瞰校园。</p>
+                </details>
+                <details>
+                  <summary>课间去哪儿玩？</summary>
+                  <p>篮球场有「投个篮」，羽毛球场和网球场能练发球。拖动力度，或点画面调整落点。去东校区的天文台，跟着金圈连起北斗七星。都不计时，也不影响集章。</p>
+                </details>
+                <details>
                   <summary>探索怎么算？</summary>
-                  <p>探索按校园网格计算。网格内有已点亮建筑或已有照片的拍照点，就算探索。点击顶部探索条可显示或隐藏探索网格。</p>
+                  <p>内置校园里，走进新区就会点亮。到访建筑、打卡也能点亮所在区域。同一区域只算一次。点地图上的探索条可查看网格。旅程印章单独计算，各个目标都可以自由完成。</p>
                 </details>
                 <details>
-                  <summary>拍照点怎么用？</summary>
-                  <p>移动到有回忆的位置，点击地图右上角 📷 建立拍照点。太近的拍照点会合并为一个位置，避免地图被重复点位占满。</p>
+                  <summary>怎么和人物说话？</summary>
+                  <p>点人物或名字聊天，路上遇到同学也可以招呼。自己添加的人物可以换形象、设定性格。对话框的「记忆」里能看到共同经历，也能写下约定。所有人共用对话接口，默认离线。AI 的回答属于创作。</p>
                 </details>
                 <details>
-                  <summary>入口怎么生效？</summary>
-                  <p>入口由拍照点关联到建筑或场景。拍照点至少有一张照片后，才能作为入口进入；进入后的内容绑定在建筑上。</p>
+                  <summary>怎么摆放物件、经营小店？</summary>
+                  <p>打开「旅程 → 营造」，点空地试摆，确认后才消耗材料。每到访两个不同的地方就会迎来一位客人，各家店轮流接待。挑到客人喜欢的，多得一份材料。下一轮换个地点走走，还能再多一份。客人会等你，有空再来也行。</p>
+                </details>
+                <details>
+                  <summary>看到两份不同的进度怎么办？</summary>
+                  <p>同时打开同一所学校时，旧页面会在保存时提示你。想保留两份，就选「把本页另存为副本」，以后从封面的「导入与管理」进入。选择重新载入会丢弃本页未存的修改。</p>
                 </details>
                 <details>
                   <summary>资料库保存什么？</summary>
-                  <p>游戏默认保存在浏览器本地。选择游戏资料库后，照片原图、地图、结构和游戏数据会保存到你选择的本机文件夹。</p>
+                  <p>默认只存在当前浏览器。连接后新照片的原图单独写入文件夹，之前的照片随校区清单保存。手动保存后本次游玩自动同步。整校包不包含单独存放的原图，备份时请保留整个资料库文件夹。</p>
                 </details>
               </article>
             </div>
             <div class="game-info-page stats-page" id="gameInfoPageStats" data-game-info-page="stats" role="tabpanel" aria-labelledby="gameInfoTabStats" hidden>
               <article class="game-info-card stats-card">
-                <h2>校园足迹</h2>
+                <h2 class="sr-only">校园足迹</h2>
                 <div class="stats-panel" id="globalStatsPanel" aria-live="polite"></div>
                 <p class="stats-note" id="globalStatsStatus">正在读取校园足迹...</p>
               </article>
@@ -94,7 +174,7 @@
           <div class="map-toolbar" id="mapToolbar" hidden>
             <button class="exploration-progress" id="explorationProgress" type="button" aria-pressed="false" hidden>
               <div class="exploration-progress-row">
-                <span>探索</span>
+                <i data-icon="compass"></i><span>探索</span><span id="gridCount"></span>
                 <strong id="explorationProgressText">0%</strong>
               </div>
               <div class="exploration-progress-track" aria-hidden="true">
@@ -104,10 +184,17 @@
           </div>
           <div class="map-frame" id="mapFrame">
             <canvas class="map-canvas" id="mapCanvas"></canvas>
-            <output class="map-zoom-readout" id="zoomReadout">100%</output>
+            <div id="mapTools">
+              <button type="button" id="locateButton" title="回到我的位置" aria-label="回到我的位置"><i data-icon="locate"></i></button>
+              <button type="button" id="zoomInButton" title="放大" aria-label="放大"><i data-icon="plus"></i></button>
+              <output class="map-zoom-readout" id="zoomReadout">100%</output>
+              <button type="button" id="zoomOutButton" title="缩小" aria-label="缩小"><i data-icon="minus"></i></button>
+            </div>
+            <div id="mapLegend"><i data-icon="mouse"></i> 点击移动 · 拖动查看 · 滚轮缩放</div>
             <div class="map-actions" id="mapActions" hidden>
-              <button class="map-action-button emoji-button" id="mapPhotoButton" type="button" title="拍照点" aria-label="拍照点">📷</button>
-              <button class="map-action-button" id="mapAnnotationToggle" type="button" aria-pressed="true">标注</button>
+              <button class="map-action-button emoji-button" id="mapPhotoButton" type="button" title="在这里打卡" aria-label="在这里打卡"><i data-icon="camera"></i><span>打卡</span></button>
+              <button class="map-action-button" id="mapAnnotationToggle" type="button" aria-pressed="true" aria-label="地图标注" title="显示或隐藏标注"><i data-icon="layers"></i></button>
+              <button class="map-action-button" id="rideButton" type="button" aria-label="骑电动车" title="骑电动车" aria-pressed="false"><i data-icon="scooter"></i><span>骑车</span></button>
               <label class="map-action-toggle" hidden><input id="mapExplorationGridToggle" type="checkbox" />探索</label>
             </div>
             <div class="current-school" id="currentSchool">未选择学校</div>
@@ -118,6 +205,12 @@
         </section>
 
         <aside class="info-panel" aria-label="信息区域">
+          <button type="button" id="sheetGrip" aria-label="调整面板高度"><span></span></button>
+          <div class="sheet-tabs" id="sheetTabs">
+            <i id="sheetBadge" data-icon="compass"></i><b id="sheetTitle">漫游手记</b>
+            <button type="button" id="sheetToggle" aria-label="展开手记" aria-controls="gamePanel editorPanel"><span>展开</span><i data-icon="up"></i></button>
+            <button type="button" id="sheetCollapse" aria-label="最小化面板" aria-controls="gamePanel editorPanel"><i data-icon="shrink"></i></button>
+          </div>
           <div class="panel-header" id="panelHeader">
             <div>
               <div class="info-heading" id="panelKicker">信息</div>
@@ -295,16 +388,21 @@
                 <button class="secondary-button" id="undoEditButton" type="button">撤销</button>
                 <button class="secondary-button danger" id="clearDraftButton" type="button">清除草稿</button>
               </div>
-              <div class="button-row structure-visibility-actions">
-                <button class="secondary-button" id="showAllStructureButton" type="button">一键启用</button>
-                <button class="secondary-button" id="hideAllStructureButton" type="button">一键隐藏</button>
-              </div>
-              <div class="structure-object-list" id="structureObjectList"></div>
-              <div class="structure-list-pager" id="structureListPager">
-                <button class="secondary-button" id="structureListPrevButton" type="button">上一页</button>
-                <output id="structureListPageReadout">1 / 1</output>
-                <button class="secondary-button" id="structureListNextButton" type="button">下一页</button>
-              </div>
+              <details class="more-options object-drawer">
+                <summary><i data-icon="layers"></i>对象列表<i data-icon="down"></i></summary>
+                <div>
+                  <div class="button-row structure-visibility-actions">
+                    <button class="secondary-button" id="showAllStructureButton" type="button">一键启用</button>
+                    <button class="secondary-button" id="hideAllStructureButton" type="button">一键隐藏</button>
+                  </div>
+                  <div class="structure-object-list" id="structureObjectList"></div>
+                  <div class="structure-list-pager" id="structureListPager">
+                    <button class="secondary-button" id="structureListPrevButton" type="button">上一页</button>
+                    <output id="structureListPageReadout">1 / 1</output>
+                    <button class="secondary-button" id="structureListNextButton" type="button">下一页</button>
+                  </div>
+                </div>
+              </details>
               <div class="editor-status" id="editorStatus" hidden></div>
             </section>
 
@@ -323,15 +421,16 @@
     <dialog class="school-dialog" id="schoolDialog" aria-label="选择或构建你的校园">
       <form method="dialog" class="dialog-shell" id="schoolForm">
         <div class="dialog-header">
-          <strong>选择/构建你的校园</strong>
-          <button class="icon-button" id="closeDialogButton" type="button" aria-label="关闭">×</button>
+          <strong><i data-icon="building"></i><span id="campusDialogTitle">我的校园</span></strong>
+          <button class="bare modal-x" id="closeDialogButton" type="button" aria-label="关闭"><i data-icon="close"></i></button>
         </div>
 
         <div class="dialog-grid">
           <section class="dialog-section school-picker">
             <div class="school-list" id="schoolList"></div>
+            <button id="quickManage" type="button" class="bare"><i data-icon="folder"></i>导入与管理</button>
             <div class="school-picker-actions">
-              <button class="school-card create-card active" id="newSchoolChoiceButton" type="button">+ 新建</button>
+              <button class="school-card create-card active" id="newSchoolChoiceButton" hidden type="button"><i data-icon="plus"></i>新建学校</button>
               <button class="school-card download-card" id="downloadCatalogButton" type="button" hidden>地图包</button>
             </div>
           </section>
@@ -339,15 +438,17 @@
           <section class="dialog-section campus-form-panel" id="campusFormPanel">
             <input id="resourceImportInput" type="file" multiple hidden />
 
-            <div class="bulk-actions">
-              <button class="secondary-button" id="bulkImportButton" type="button">导入</button>
-              <button class="secondary-button" id="bulkExportButton" type="button">导出</button>
-              <button class="secondary-button danger" id="bulkDeleteButton" type="button">删除</button>
+            <div class="file-tools">
+              <div class="bulk-actions">
+                <button class="secondary-button" id="bulkImportButton" type="button"><i data-icon="folder"></i>导入</button>
+                <button class="secondary-button" id="bulkExportButton" type="button"><i data-icon="download"></i>导出</button>
+                <button class="secondary-button danger" id="bulkDeleteButton" type="button"><i data-icon="trash"></i>删除</button>
+              </div>
+              <div class="resource-hint">勾选已有资源后可导出或删除。</div>
             </div>
-            <div class="resource-hint">勾选已有资源后可导出或删除。</div>
 
             <div class="resource-row name-row">
-              <div class="resource-label">学校名称</div>
+              <label for="schoolNameInput" class="resource-label">学校名称</label>
               <div class="resource-info">
                 <input id="schoolNameInput" name="schoolName" type="text" autocomplete="off" placeholder="例如：中国科学技术大学高新校区" />
               </div>
@@ -419,6 +520,55 @@
       </form>
     </dialog>
 
-    <script src="./src/app.js?v=20261228-retired"></script>
+    <div id="toast" class="toast" role="status" hidden></div>
+    <button id="storageWarning" class="storage-warning" type="button" role="alert" hidden></button>
+    <dialog id="confirmMemory" aria-labelledby="memoryPrompt" aria-describedby="memoryRisk">
+      <form method="dialog">
+        <div class="prompt-symbol"><i data-icon="trash"></i></div>
+        <h2 id="memoryPrompt"></h2>
+        <p id="memoryRisk"></p>
+        <footer>
+          <button class="mem-button" value="cancel" autofocus>取消</button>
+          <button id="memoryProceed" class="mem-button danger" value="proceed">确认删除</button>
+        </footer>
+      </form>
+    </dialog>
+    <dialog id="viewer" aria-label="查看照片">
+      <header><div><strong id="viewerTitle"></strong><small id="viewerDate"></small></div>
+        <button type="button" id="viewerClose" aria-label="关闭大图"><i data-icon="close"></i></button></header>
+      <div class="viewer-stage"><img id="viewerImage" alt="照片预览" draggable="false" /></div>
+      <footer>
+        <div class="viewer-strip" id="viewerStrip" aria-label="选择照片" role="group"></div>
+        <div class="viewer-controls">
+        <button id="viewerPrev" type="button" aria-label="上一张"><i data-icon="back"></i></button>
+        <span id="viewerIndex" aria-live="polite"></span>
+        <button id="viewerNext" type="button" aria-label="下一张"><i data-icon="next"></i></button>
+        <button id="viewerZoom" type="button" aria-label="放大或还原"><i data-icon="zoom"></i></button>
+        <button id="viewerWalk" type="button"><i data-icon="trail"></i> 走到这里</button>
+        </div>
+      </footer>
+    </dialog>
+    <script src="./src/storage.js?v=20261229d"></script>
+    <script src="./src/library.js?v=20261229d"></script>
+    <script src="./src/campus.js?v=20261229d"></script>
+    <script src="./src/memories.js?v=20261229d"></script>
+    <script src="./src/places.js?v=20261229d"></script>
+    <script src="./src/journey.js?v=20261229d"></script>
+    <script src="./src/dialogue.js?v=20261229d"></script>
+    <script src="./src/scenery.js?v=20261229d"></script>
+    <script src="./src/cast.js?v=20261229d"></script>
+    <script src="./src/venues.js?v=20261229d"></script>
+    <script src="./src/recess.js?v=20261229d"></script>
+    <script src="./src/rooms.js?v=20261229d"></script>
+    <script src="./src/geography.js?v=20261229d"></script>
+    <script src="./src/landmarks.js?v=20261229d"></script>
+    <script src="./src/atlas.js?v=20261229d"></script>
+    <script src="./src/campuses.js?v=20261229d"></script>
+    <script src="./src/pocket.js?v=20261229d"></script>
+    <script src="./src/routes.js?v=20261229d"></script>
+    <script src="./src/life.js?v=20261229d"></script>
+    <script src="./src/friends.js?v=20261229d"></script>
+    <script src="./src/fieldnotes.js?v=20261229d"></script>
+    <script src="./src/app.js?v=20261229d"></script>
   </body>
 </html>
