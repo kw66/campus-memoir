@@ -447,6 +447,7 @@ function bindJourney() {
     if (d.page) return showJourney(d.page);
     if (d.walk) {
       dialog.close();
+      if(getStructureRegionById(d.walk)?.type==="gate")return walkToCampusGate(d.walk);
       return walkToSite(readJourney().sites.find(s=>s.id===d.walk));
     }
     const r=journeyRecords[Number(d.show ?? d.add ?? d.back)];
@@ -553,7 +554,13 @@ async function renderPostcard(j) {
 function renderDestinationList(container,j) {
   const united=campusBlueprint()===USTC_WORLD;
   const district=currentDistrict();
-  const selector=united?`<select aria-label="选择校区" id="routeZone"><option value="">全部校区</option>${CAMPUS_PLANS.slice(0,4)
+  // Road entrances can be destinations without adding buildings or stamps.
+  const gates=united&&campusWays()?campusFootprints(USTC_WORLD).gates.map(({id,otherId})=>{
+    const region=getStructureRegionById(id);
+    const other=getBuildingDisplayName(getStructureRegionById(otherId),state.gameData.buildings[otherId]);
+    return {id,title:getBuildingDisplayName(region,state.gameData.buildings[id]),gate:true,region,other};
+  }):[];
+  const selector=united?`<select aria-label="选择校区" id="routeZone"><option value="">全部校区</option>${USTC_DISTRICTS
     .map(d=>`<option value="${d.key}">${d.area}</option>`).join("")}</select>`:"";
   container.innerHTML=`<div class="index-tools route-tools">
     <input type="search" id="routeFilter" aria-label="按地点名称查找" placeholder="${united?"试试「东区 篮球场」":"找建筑、球场或广场"}">${selector}</div>
@@ -561,16 +568,16 @@ function renderDestinationList(container,j) {
   function render(){
     const query=placeQuery(byId("routeFilter").value);
     const zone=byId("routeZone")?.value;
-    let sites=j.sites.filter(s=>!zone||districtForSite(s.id)?.key===zone);
-    sites=sites.filter(s=>matchPlace(query,united?districtForSite(s.id)?.area||"":"",s.title,s.region.name));
+    let sites=j.sites.concat(gates).filter(s=>!zone||districtForSite(s.id)?.key===zone);
+    sites=sites.filter(s=>matchPlace(query,united?districtForSite(s.id)?.area||"":"",s.title,s.region.name,s.gate?"校门":""));
     if(united && !zone)sites.sort((a,b)=>Number(districtForSite(b.id)===district)-Number(districtForSite(a.id)===district));
-    const ride=zone && (zone==="gaoxin")!==(district?.key==="gaoxin");
-    byId("routeHint").textContent=sites.length?`${sites.length} 处 · ${ride?"会先乘校车，再步行到目的地":united&&!zone?"往返高新会自动乘校车":"选一处走过去，到门口后可以进入"}`:zone?"这个校区里没有找到。试试切换到「全部校区」。":"没有找到，试试名称中的几个字。";
+    const hint=united?"沿路步行或骑车，想坐校车可点左上角校区名":"选一处走过去，到门口后可以进入";
+    byId("routeHint").textContent=sites.length?`${sites.length} 处 · ${hint}`:zone?"这个校区里没有找到。试试切换到「全部校区」。":"没有找到，试试名称中的几个字。";
     byId("routeList").innerHTML=sites.map(s=>{
       const d=districtForSite(s.id);
       return `<button type="button" data-walk="${escapeAttr(s.id)}" ${s.here?"disabled":""}>
-        ${placeEmblem(getBuildingRule(s.building,s.region))}<span><b>${escapeHtml(s.title)}</b>
-        <small>${d&&united&&!zone?d.area+" · ":""}${s.here?"就在这里":s.near?"就在附近":s.visited?"来过":"还没去过"}</small></span>${ink(s.here?"check":"next")}</button>`;
+        ${s.gate?campusStamp(d.art):placeEmblem(getBuildingRule(s.building,s.region))}<span><b>${escapeHtml(s.title)}</b>
+        <small>${d&&united&&!zone&&!s.gate?d.area+" · ":""}${s.gate?"通往"+escapeHtml(s.other):s.here?"就在这里":s.near?"就在附近":s.visited?"来过":"还没去过"}</small></span>${ink(s.here?"check":"next")}</button>`;
     }).join("");
     container.scrollTop=0;
   }

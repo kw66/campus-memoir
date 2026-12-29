@@ -12,16 +12,21 @@ function campusWays() {
   activeWays={c,geometry,bounds:state.structureBoundsCache,grid:null};
   // Custom bases, edited collisions and imported material keep the editor's own solver.
   if(state.mapNaturalSize.width!==layout.width || state.mapNaturalSize.height!==layout.height ||
-    geometry.cropPolygon.length || geometry.judgementStrokes.length || geometry.backgroundStrokes.length ||
-    layout.regions.length!==geometry.structureRegions.length || !geometry.structureRegions.every((r,i)=>{
+     !matchesCampusLayout(layout,geometry))return null;
+  activeWays.grid=createWalkingGrid(layout);
+  return activeWays.grid;
+}
+
+function matchesCampusLayout(layout,geometry) {
+  return !geometry.cropPolygon.length && !geometry.judgementStrokes.length && !geometry.backgroundStrokes.length &&
+    layout.regions.length===geometry.structureRegions.length && geometry.structureRegions.every((r,i)=>{
       const original=layout.regions[i];
       if(!r.visible || r.id!==original.id || r.type!==original.type || r.walkable!==original.walkable ||
           r.areas.length!==1 || r.eraseAreas?.length)return false;
-      const pts=r.areas[0].points,other=original.areas[0].points;
-      return pts?.length===other.length && pts.every((v,j)=>distance(v,other[j])<.01);
-    }))return null;
-  activeWays.grid=createWalkingGrid(layout);
-  return activeWays.grid;
+      const area=r.areas[0],base=original.areas[0];
+      return area.kind===base.kind && (base.kind!=="line" || area.width===base.width) &&
+        area.points?.length===base.points.length && area.points.every((v,j)=>distance(v,base.points[j])<.01);
+    });
 }
 
 function createWalkingGrid(layout) {
@@ -44,7 +49,7 @@ function createWalkingGrid(layout) {
   for(const q of layout.waters)block(q.p,6);
   ctx.globalCompositeOperation="source-over";
   for(const p of layout.bridges)road(p,15);
-  for(const p of layout.links||[])road(p,22);
+  for(const p of layout.links||[])road(p,24);
   ctx.globalCompositeOperation="destination-out";
   for(const b of layout.blocks)if(b.kind!=="gate")block(b.p,6);
   const rgba=ctx.getImageData(0,0,w,h).data;
@@ -111,6 +116,34 @@ function createWalkingGrid(layout) {
   return {w,h,cost,region,space,at,xy,near,clear,queue,parent:new Int32Array(cost.length),best:new Int32Array(cost.length)};
 }
 
+
+// A held direction must never turn into a step backwards or an unsolicited
+// sidestep. Sweep the whole segment (including fast rides), then try only the
+// two components the player actually pressed. The grid includes corner tests.
+function moveWithKeys(grid,from,dx,dy) {
+  const clear=grid ? end=>grid.clear(from,end) : end=>{
+    const n=Math.max(1,Math.ceil(distance(from,end)/2));
+    for(let i=1;i<=n;i++)if(!canPlayerMoveTo({
+      x:from.x+(end.x-from.x)*i/n,y:from.y+(end.y-from.y)*i/n
+    }))return false;
+    return true;
+  };
+  const end={x:from.x+dx,y:from.y+dy};
+  if(clear(end))return end;
+  if(dx && dy) {
+    const x={x:end.x,y:from.y},y={x:from.x,y:end.y};
+    if(clear(x))return x;
+    if(clear(y))return y;
+  }
+  // Stop at the last free point, independent of the current frame duration.
+  let lo=0,hi=1;
+  for(let n=0;n<12;n++) {
+    const mid=(lo+hi)/2;
+    if(clear({x:from.x+dx*mid,y:from.y+dy*mid}))lo=mid;
+    else hi=mid;
+  }
+  return lo*Math.hypot(dx,dy)<MOVE_APPLY_MIN_DISTANCE ? null : {x:from.x+dx*lo,y:from.y+dy*lo};
+}
 
 // A* on the active connected component. The queue is an indexed binary heap.
 // Paths favour campus roads, with a higher walking cost for grass and courtyards.

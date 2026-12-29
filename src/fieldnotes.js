@@ -138,7 +138,6 @@ function startFieldTrip(e,force=false){
   if(!force && frameNear(e))return openViewfinder(e);
   if(isInsideBuildingView())exitBuilding();
   stopWalking();
-  if(currentDistrict()!==d)shuttleTo(d);
   setSheet("half");
   if(state.view.scale<.54)setGameViewToDefaultFollow();
   function arrive(){
@@ -203,7 +202,7 @@ function renderFieldAlbum(body,selected=null) {
       <p>${saved?escapeHtml(saved.note||first.line):story}</p>
       <div>${sceneIcon(first)}<b>${escapeHtml(sceneName(first))}</b></div></div>
     </div>
-    <button class="mem-button main wide" type="button" data-encounter="${first.zone}">${ink(saved?"book":"camera")}${saved?"翻开画片":(first!==here?"坐校车去"+district(first).area+"找"+first.animal:"去找"+first.animal)}</button>
+    <button class="mem-button main wide" type="button" data-encounter="${first.zone}">${ink(saved?"book":"camera")}${saved?"翻开画片":(first!==here?"去"+district(first).area+"找"+first.animal:"去找"+first.animal)}</button>
     <p class="book-sub field-tip">${saved?"再翻一翻，也可以重新取景。":"用游戏里的相机取景。没有限时，不需要上传照片。"}</p>
     <div class="field-list">${scenes.filter(e=>e!==first).map(row).join("")}</div>`;
   body.onclick=event=>{

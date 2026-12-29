@@ -532,6 +532,7 @@ async function main() {
   try {
     const checks=[["desktop",()=>gameplay(browser,false)],["mobile",()=>gameplay(browser,true)],["v5 photos & quota",()=>photoSafety(browser)],["backup",()=>testLibrary(browser)],["editing",()=>testEditor(browser)],["routes and school recovery",()=>testRouteAndSchools(browser)],["journal UI",()=>testJournal(browser)]];
     checks.push(...require("./adventure.cjs")(browser,setup),...require("./world.cjs")(browser,setup),...require("./fieldnotes.cjs")(browser,setup),...require("./saves.cjs")(browser,setup),...require("./venues.cjs")(browser,setup));
+    checks.push(...require("./connections.cjs")(browser,setup));
     for(const [name,run] of checks) {
       try {await run();console.log("PASS",name)}
       catch(error) {failures.push(name+" "+error.stack);console.error("FAIL",name)}

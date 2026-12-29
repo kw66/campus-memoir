@@ -209,6 +209,11 @@ function drawBuildingMarkerCard(ctx,region,screen,options={}) {
   const title = getBuildingDisplayName(region,building);
   const anchor = screenToImage(screen.x,screen.y);
   const go = () => setMoveTargetFromClick(anchor,region);
+  const gate=region.type==="gate" && campusBlueprint()===USTC_WORLD && !!campusWays();
+  if(gate){
+    const side=districtForSite(region.id)?.key==="central"?1:-1;
+    screen={x:screen.x,y:screen.y+side*(24+state.view.scale*26)};
+  }
   const owner=building?.photos.length?building:building?.rooms.find(room=>room.photos.length);
   if (owner) {
     markerPhoto(ctx,screen,owner.photos,title,options.nearby,()=>{
@@ -224,7 +229,7 @@ function drawBuildingMarkerCard(ctx,region,screen,options={}) {
   const recommended=guidedPath ? region.id===guidedPath.region?.id:region.id===state.journeyHintId;
   const visited=Boolean(building?.visitedAt || building?.rooms.length);
   if (!recommended && !options.nearby && state.view.scale<.35) return;
-  if (campusBlueprint() && !recommended && !options.nearby && !visited &&
+  if (campusBlueprint() && !gate && !recommended && !options.nearby && !visited &&
       state.view.scale<(state.canvasSize.width<630?.85:1.02) &&
       !/图书馆|图书教育中心A|食堂A|学生食堂$|综合馆|体育馆|广场|校史馆|运动场$|第一教学|第三教学楼 A|艺术会堂|活动中心|蜂巢山/.test(title))return;
   if (screen.x<0 || screen.x>state.canvasSize.width || screen.y<0 || screen.y>state.canvasSize.height) return;

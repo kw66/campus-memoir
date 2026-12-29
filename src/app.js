@@ -2688,13 +2688,17 @@ async function renderGameView(options = {}) {
 
   els.mapEmpty.hidden = false;
   els.mapEmpty.textContent = "正在载入地图图片";
-  const mapImageUrl = await getMapImageUrl(school);
-  const editData = await getEditData(school.id);
+  let editData = await getEditData(school.id);
   if (editData.__migrated) {
     delete editData.__migrated;
     await putEditData(school.id, editData);
   }
-  const gameData = await getGameData(school.id);
+  let gameData = await getGameData(school.id);
+  if(await upgradeCampusInset(school,editData,gameData)){
+    editData=await getEditData(school.id);
+    gameData=await getGameData(school.id);
+  }
+  const mapImageUrl = await getMapImageUrl(school);
   state.editCache.set(school.id, editData);
   state.gameData = gameData;
   state.gameCache.set(school.id, gameData);
@@ -3005,11 +3009,11 @@ function updateGameMovementCore(dt) {
   const player = state.gameData.player;
   const previousPoint = { x: player.x, y: player.y };
   const speed = (Number(player.walkSpeed) || DEFAULT_WALK_SPEED) * WALK_SPEED_FACTOR * (riding()?(player.transport==="bike"?1.38:1.83):1);
-  if (Math.abs(vector.x)>.1) state.faceDirection=Math.sign(vector.x);
   const step=autoMove && state.moveTarget ? Math.min(speed*dt,distance(player,getActiveMoveTargetPoint())) : speed*dt;
   const grid=campusWays();
   const waypoint=autoMove&&grid&&getActiveMoveTargetPoint();
-  let next=waypoint && step>=distance(player,waypoint) ? waypoint : resolvePlayerMove(player,vector,step);
+  let next=!autoMove ? moveWithKeys(grid,player,vector.x*step,vector.y*step)
+    : waypoint && step>=distance(player,waypoint) ? waypoint : resolvePlayerMove(player,vector,step);
   if (!next && state.moveTarget && !state.movementKeys.size) {
     next = resolveMoveTargetStep(player, step);
   }
@@ -3101,7 +3105,6 @@ function updateInteriorMovement(dt) {
   const vector = getMovementVector();
   if (!vector.x && !vector.y) return false;
   const previous = { x: player.x, y: player.y };
-  if (Math.abs(vector.x)>.1) state.faceDirection=Math.sign(vector.x);
   const speed = (Number(state.gameData.player.walkSpeed) || DEFAULT_WALK_SPEED) * WALK_SPEED_FACTOR * INTERIOR_WALK_SPEED_FACTOR;
   const focus=focusCell();
   const sx=(focus?.width || INTERIOR_MAP_WIDTH)/INTERIOR_MAP_WIDTH;
@@ -3661,6 +3664,7 @@ function handleGameKeyUp(event) {
   if (!state.movementKeys.has(code)) return false;
   state.movementKeys.delete(code);
   if (!state.movementKeys.size && state.mapImage && !state.editorEnabled) {
+    queueDraw();
     updateNearbyGameContext();
     renderGamePanel();
     markGameDirty({ defer:true, keepExplorationCache:true });
@@ -5257,6 +5261,11 @@ function calculateExplorationProgress(editData, gameData) {
   const columns = Math.max(1, Math.ceil(width / gridSize));
   const rows = Math.max(1, Math.ceil(height / gridSize));
   const cells = Array.from({ length: columns * rows }, () => ({ valid: false, lit: false, hasBuilding: false }));
+  // Each district has its own southern edge. Paper belonging to a taller
+  // neighbour must not erase the last row of the shorter campus.
+  const districts=campusBlueprint()===USTC_WORLD && campusWays() && campusFootprints(USTC_WORLD).districts.map(z=>({
+    left:Math.min(...z.border.map(p=>p.x)),right:Math.max(...z.border.map(p=>p.x)),bottom:z.dy+z.map.height
+  }));
   const indexFor = (col, row) => row * columns + col;
   const validInteractiveRegions = (editData.structureRegions || [])
     .filter((region) => region.visible !== false && isInteractiveStructureType(region.type));
@@ -5273,6 +5282,13 @@ function calculateExplorationProgress(editData, gameData) {
     for (let col = 0; col < columns; col++) {
       const index = indexFor(col, row);
       const bounds = getExplorationCellBounds(col, row, gridSize, width, height);
+      if(districts){
+        // A road and its trees in the gap do not create an extra district.
+        const x=(bounds.left+bounds.right)/2;
+        const south=Math.max(...districts.filter(z=>x>=z.left && x<=z.right).map(z=>z.bottom));
+        if(bounds.top>=south)continue;
+        bounds.bottom=Math.min(bounds.bottom,south);
+      }
       if (explorationCellTransparentRatio(bounds) > EXPLORATION_TRANSPARENT_SKIP_RATIO) continue;
       cells[index].valid = true;
     }
@@ -8916,21 +8932,15 @@ function setMoveTargetFromClick(imagePoint,region=null,floorOnly=false) {
   const entrances = building && getBuildingEntranceSpots(building.id);
   const nearest = entrances?.sort((a,b) => distance(a.spot,imagePoint) - distance(b.spot,imagePoint))[0];
   const place=building && isInteractiveStructureType(building.type) && canStructureUseEntrance(building.type);
-  const destination=pin ? "photoSpot:"+imagePoint.id : nearest ? "photoSpot:"+nearest.spot.id : place ? "structure:"+building.id : "";
+  const gate=building?.type==="gate" && campusGate(building.id);
+  const destination=pin ? "photoSpot:"+imagePoint.id : nearest ? "photoSpot:"+nearest.spot.id : place || gate ? "structure:"+building.id : "";
   const grid=campusWays();
   if(grid) {
-    const end=nearest?.spot || imagePoint;
-    if (campusBlueprint()===USTC_WORLD) {
-      const from=currentDistrict(),to=districtForSite(building?.id)||currentDistrict(end);
-      if (from!==to && (to.key==="gaoxin"||from.key==="gaoxin")) {
-        // An empty part of the overview should never trigger a long jump.
-        if (!building && !pin && !floorOnly && !grid.cost[grid.at(end)] &&
-            !campusFootprints(USTC_WORLD).borders.some(poly=>pointInPolygon(end,poly))) {
-          setGameNotice("点校区里的路，或从左上角选校车站。");
-          return false;
-        }
-        shuttleTo(to);
-      }
+    const end=nearest?.spot || gate || imagePoint;
+    if (campusBlueprint()===USTC_WORLD && !building && !pin && !floorOnly && !grid.cost[grid.at(end)] &&
+        !campusFootprints(USTC_WORLD).borders.some(poly=>pointInPolygon(end,poly)) && grid.near(end,0,16)<0) {
+      setGameNotice("点校区里的路，或从左上角选校车站。");
+      return false;
     }
     return beginCampusRoute(grid,end,place&&!nearest ? building:null,!!pin||!!nearest||floorOnly,destination);
   }
@@ -11100,7 +11110,10 @@ function drawMapImageRegion(ctx, sx, sy, sw, sh, dx, dy, dw, dh, fastDraw = fals
   if (sourceWidth <= 0 || sourceHeight <= 0) return;
   const climate=timeScene();
   const preview = state.interactionPreviewCanvas;
-  if (!climate && fastDraw && preview.width > 1 && preview.height > 1 && state.interactionPreviewScale > 0) {
+  // The wide four-campus preview is only 31% of the map. Never magnify
+  // a thumbnail on a walk. The clipped source above already fits the screen.
+  const nativeCampus=!state.editorEnabled && campusBlueprint() && dw*state.canvasSize.dpr>sw*state.interactionPreviewScale;
+  if (!climate && fastDraw && !nativeCampus && preview.width > 1 && preview.height > 1 && state.interactionPreviewScale > 0) {
     const scale = state.interactionPreviewScale;
     ctx.drawImage(
       preview,

@@ -78,7 +78,11 @@ function figureFrame(g,img,cols,rows,col,row,x,y,height,flip=false) {
 function stepFigure(point,next) {
   const dx=next.x-point.x,dy=next.y-point.y,len=Math.hypot(dx,dy);
   if(!len)return;
-  walking.x=dx/len;walking.y=dy/len;
+  // A diagonal key chord has one facing, even when the free axis changes
+  // from cell to cell along a wall. Only real displacement advances the gait.
+  const intent=state.movementKeys.size && getMovementVector();
+  walking.x=intent?intent.x:dx/len;
+  walking.y=intent?intent.y:dy/len;
   walking.travel+=len/(isInsideBuildingView()?23:36);
 }
 function footShadow(g,x,y,w,hero=false) {

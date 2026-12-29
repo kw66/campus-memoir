@@ -741,11 +741,7 @@ function moveAroundFurniture(floor,dt) {
     const v=getMovementVector();
     if(!v.x&&!v.y)return false;
     const dx=speed*dt*v.x*sx,dy=speed*dt*v.y*sy;
-    for(const [u,w] of [[dx,dy],[dx,0],[0,dy]]){
-      if(!u&&!w)continue;
-      const p={x:start.x+u,y:start.y+w};
-      if(grid.clear(start,p)){point=p;break;}
-    }
+    point=moveWithKeys(grid,start,dx,dy)||start;
   }
   const moved=distance(point,player)>.001;
   if(moved){

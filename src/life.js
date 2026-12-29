@@ -116,21 +116,26 @@ function openShuttle() {
   const d=currentDistrict();
   const dialog=byId("shuttleDialog");
   const {sites}=readJourney();
-  byId("stopList").innerHTML=CAMPUS_PLANS.slice(0,4).map(c=>{
+  const layout=campusFootprints(USTC_WORLD);
+  byId("stopList").innerHTML=USTC_DISTRICTS.map(c=>{
     const group=sites.filter(s=>districtForSite(s.id)===c);
     return `<button type="button" data-stop="${c.key}" class="campus-row" ${d===c?'aria-current="location"':""}>
       <i class="world-art ${c.theme}"></i><span><b>${c.area}</b><small>${c.tag} · 已到访 ${group.filter(s=>s.visited).length}/${group.length}</small></span>
       <em>${d===c?"回站点":"乘校车"}</em>${ink("next")}</button>`;
   }).join("");
-  const c=byId("worldPreview"),g=c.getContext("2d"),layout=campusFootprints(USTC_WORLD);
+  const c=byId("worldPreview"),g=c.getContext("2d");
   g.clearRect(0,0,c.width,c.height);
   const s=c.width/layout.width;
   c.height=Math.ceil(layout.height*s);
   underCampus(g,{x:0,y:0,scale:s},c.width,c.height);
   g.drawImage(timeScene()||state.mapImage,0,0,c.width,layout.height*s);
-  const [a,b]=layout.districts.map(z=>z.stop);
-  g.lineWidth=4;g.strokeStyle="#bc6640";g.setLineDash([8,10]);
-  g.beginPath();g.moveTo(a.x*s,a.y*s);g.lineTo(b.x*s,b.y*s);g.stroke();g.setLineDash([]);
+  g.strokeStyle="#fff7dc";g.lineWidth=7;g.lineJoin="round";
+  for(const p of layout.links){
+    const line=p.map(q=>({x:q.x*s,y:q.y*s}));
+    traceShape(g,line,0,false);
+    g.strokeStyle="#fff7dc";g.lineWidth=8;g.stroke();
+    g.strokeStyle="#ae6033";g.lineWidth=4;g.stroke();
+  }
   g.font='bold 25px "Microsoft YaHei", sans-serif';
   g.textAlign="center";g.textBaseline="middle";
   for(const z of layout.districts){
@@ -148,8 +153,8 @@ function bindCampusLife() {
     <dialog class="field-dialog" id="shuttleDialog" aria-labelledby="shuttleTitle">
       <div class="field-head"><div><small>中国科学技术大学</small><h2 id="shuttleTitle">校园地图</h2></div>
        <button class="bare modal-x" id="shuttleClose" aria-label="关闭" type="button">${ink("close")}</button></div>
-      <div class="config-body"><canvas id="worldPreview" width="878" height="470" aria-label="中科大四校区示意，高新以虚线校车连接"></canvas>
-       <p>点地图或下方站点坐校车。东、中、西区也可以步行，高新在图上缩短了车程。</p>
+      <div class="config-body"><canvas id="worldPreview" width="878" height="470" aria-label="中科大从西向东依次为高新、西区、中区、东区，四区道路相通"></canvas>
+       <p>四个校区可以步行或骑车往来。从高新东门向东，直达西区西门。想坐校车，点图上的校区或下方站点。</p>
        <div id="stopList"></div>
        <button class="bare" type="button" id="shuttleManage">${ink("folder")} 切换学校与存档</button>
       </div>

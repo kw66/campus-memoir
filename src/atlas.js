@@ -48,7 +48,7 @@ function campusBlueprint(school=getSelectedSchool()) {
 }
 
 function campusFootprints(c) {
-  const key=c.key+"/"+c.scale;
+  const key=c.key+"/"+c.scale+(c.linked?"/linked":"");
   if (terrainCache.has(key))return terrainCache.get(key);
   if(c===USTC_WORLD) {
     const layout=makeUnitedCampus(c);
@@ -65,7 +65,32 @@ function campusFootprints(c) {
   const poly=p=>p.map(point);
   const box=pts=>{const [x,y,a,b]=dim(pts.map(p=>[p.x,p.y]));return {x,y,w:a-x,h:b-y};};
   const border=poly(raw.border);
-  const roads=raw.roads.map(([type,p,bridge])=>({type,p:poly(p),bridge}));
+  const roads=[];
+  for(const [type,p,bridge] of raw.roads) {
+    if(c.linked && c.key==="central" && p[0][0]===-17 && p[0][1]===308){
+      // Bring the boundary lane inside the corner and join the boulevard.
+      roads.push({type,p:poly([[31,312],[31,326],[34,342],[42,361],[90,403]]),bridge});
+      continue;
+    }
+    if(c.linked && c.key==="east" && type<2){
+      const [x,y]=p[0];
+      if((x===156&&y===359)||(x===154&&y===368))continue;
+      if(x===164&&y===350){
+        roads.push({type,p:poly([[176,364],[169,366],[165,370],[165,386]]),bridge});
+        continue;
+      }
+    }
+    if(c.linked && c.key==="east" && type===3) {
+      // The survey continues outside the polygon. Curl the northern lane
+      // back into the gate junction instead of ending at the cut edge.
+      if(p[0][0]===166 && p[0][1]===359)continue;
+      if(p.at(-1)[0]===166 && p.at(-1)[1]===359){
+        roads.push({type,p:poly([...p.slice(0,-1),[181,359],[176,364],[174,370],[174,389]]),bridge});
+        continue;
+      }
+    }
+    roads.push({type,p:poly(p),bridge});
+  }
   const bridges=roads.filter(r=>r.bridge).map(r=>r.p).concat((c.bridges||[]).map(poly));
   const blocks=[],waters=[],courts=[],yards=[],regions=[];
   const region=(id,name,p,type,walkable=false)=>{
@@ -87,7 +112,19 @@ function campusFootprints(c) {
     if (floor==="gate")region(id,name,p,"gate",true);
     else region(id,name,p,name?"building":"wall");
   }
-  for(const [id,name,pts] of raw.blocks) house(id,name,poly(pts));
+  for(const [id,name,pts] of raw.blocks) {
+    // The surveyed outlines include the full gate spans. Leave openings in
+    // the combined game world instead of routing through a solid building.
+    if(c.linked && c.key==="east" && id===298813543)continue;
+    let outline=pts;
+    if(c.linked){
+      if(id===1135842423)outline=[[571,297],[597,300],[598,311],[583,309],[571,306]];
+      // Recess the two low facades immediately south of the through road.
+      if(id===259874332)outline=pts.map(([x,y])=>[x,Math.max(298,y)]);
+      if(id===1135310333)outline=[[51,330],[61,330],[61,343],[51,342]];
+    }
+    house(id,name,poly(outline));
+  }
   for(const [i,[name,pts]] of raw.waters.entries()) {
     const p=poly(pts);
     waters.push({name,p,box:box(p)});
@@ -110,13 +147,20 @@ function campusFootprints(c) {
   }
   for(const [,p] of raw.yards)yards.push({p:poly(p)});
   for(const [i,[name,u,v,w,h,kind]] of c.extras.entries()){
+    if(kind==="gate"&&c.linked)continue; // Both posts flank the road in the united campus.
     const p=poly([[u,v],[u+w,v],[u+w,v+h],[u,v+h]]);
     if (kind==="plaza"||kind==="garden"){
       if(kind==="plaza")yards.push({p});
       region("garden-"+i,name,p,"green",true);
     } else house("extra-"+i,name,p,kind);
   }
-  const layout={c,point,border,width,height,roads,bridges,blocks,waters,courts,yards,regions};
+  const gates=c.linked ? USTC_CONNECTIONS.flat().filter(end=>end.zone===c.key).map(end=>{
+    const {u,v,id,name}=end;
+    const p=poly([[u-8,v-7],[u+8,v-7],[u+8,v+7],[u-8,v+7]]);
+    region(id,name,p,"gate",true);
+    return {...point([u,v]),id:"site-"+c.key+"-"+id,name};
+  }) : [];
+  const layout={c,point,border,width,height,roads,bridges,gates,blocks,waters,courts,yards,regions};
   terrainCache.set(key,layout);
   return layout;
 }
@@ -245,6 +289,7 @@ function campusRaster(c,season="autumn",hour="day"){
     test.lineWidth=21;traceShape(test,q.p);test.fill();test.stroke();
   }
   for (const road of roads){test.lineWidth=widths[road.type]+10;traceShape(test,road.p,0,false);test.stroke();}
+  for(const end of layout.gates)test.fillRect(end.x-106,end.y-26,212,90);
   const mask=test.getImageData(0,0,occ.width,occ.height).data;
   const free=(x,y)=>mask[(Math.floor(y/4)*occ.width+Math.floor(x/4))*4+3]===255;
   const pathObjects=new Set();
@@ -602,33 +647,40 @@ function occludeBehindBuildings(ctx) {
     ctx.restore();
   }
 }
-// Relative origins in metres. The distant Gaoxin campus is a separate inset.
-// East, central and west retain their relative offsets in the same projection.
+// Origins in raster pixels. The three older districts move as a group, by
+// six exploration cells. Compress the trip west to a short stretch of avenue.
 const USTC_WORLD={
   key:"ustc",id:"campus-ustc-v4",area:"四校区",title:"中国科学技术大学",name:"中国科学技术大学",
-  first:CAMPUS_PLANS[0].first,theme:"lake",art:0,scale:2.12,mark:"高新 · 东区 · 中区 · 西区",
-  offsets:{gaoxin:[205,933],west:[153,186],central:[959,158],east:[1455,153]}
+  first:CAMPUS_PLANS[0].first,theme:"lake",art:0,scale:2.12,mark:"高新 · 西区 · 中区 · 东区",
+  offsets:{gaoxin:[111,458],west:[2160,63],central:[3869,9],east:[4921,0]}
 };
-function makeUnitedCampus(c) {
-  const districts=CAMPUS_PLANS.filter(d=>c.offsets[d.key]).map(d=>{
-    const map=campusFootprints({...d,scale:c.scale});
-    const [u,v]=c.offsets[d.key];
-    const base=map.point([0,0]);
-    const dx=Math.round(c.scale*u-base.x);
-    const dy=Math.round(c.scale*v*CAMPUS_DEPTH-base.y);
+const USTC_DISTRICTS=CAMPUS_PLANS.filter(d=>USTC_WORLD.offsets[d.key]).sort((a,b)=>
+  USTC_WORLD.offsets[a.key][0]-USTC_WORLD.offsets[b.key][0]);
+const USTC_CONNECTIONS=[
+  [{zone:"gaoxin",u:822,v:269.5,id:"east-gate",name:"高新东门"},
+   {zone:"west",u:22,v:476,id:"west-gate",name:"西区西门"}],
+  [{zone:"west",u:767,v:279,id:"east-gate",name:"西区东门"},
+   {zone:"central",u:14,v:311,id:"west-gate",name:"中区西门"}],
+  [{zone:"central",u:564,v:316.7,id:"extra-3",name:"中区东门"},
+   {zone:"east",u:163,v:386,id:"extra-1",name:"东区西门"}]
+];
+const INSET_OFFSETS={gaoxin:[111,1488],west:[0,63],central:[1709,9],east:[2761,0]};
+function makeUnitedCampus(c,offsets=c.offsets) {
+  const linked=offsets!==INSET_OFFSETS;
+  const districts=CAMPUS_PLANS.filter(d=>offsets[d.key]).map(d=>{
+    const map=campusFootprints({...d,scale:c.scale,linked});
+    const [dx,dy]=offsets[d.key];
     return {map,d,dx,dy};
   });
-  const x0=Math.min(...districts.map(z=>z.dx));
-  const y0=Math.min(...districts.map(z=>z.dy));
-  const layout={c,districts,borders:[],blocks:[],waters:[],roads:[],bridges:[],links:[],regions:[],width:0,height:0};
+  const layout={c,districts,borders:[],blocks:[],waters:[],roads:[],bridges:[],links:[],gates:[],regions:[],width:0,height:0};
   for(const z of districts) {
     const {map,d}=z;
-    z.dx-=x0;z.dy-=y0;
     const offset=q=>({...q,x:q.x+z.dx,y:q.y+z.dy});
     z.point=uv=>offset(map.point(uv));
     z.border=map.border.map(offset);
     z.stop=z.point(d.spawn);
     layout.borders.push(z.border);
+    layout.gates.push(...map.gates.map(g=>({...offset(g),zone:d.key})));
     layout.width=Math.max(layout.width,z.dx+map.width);
     layout.height=Math.max(layout.height,z.dy+map.height);
     for(const b of map.blocks)layout.blocks.push({...b,zone:d.key,box:offset(b.box),p:b.p.map(offset)});
@@ -637,13 +689,78 @@ function makeUnitedCampus(c) {
     layout.regions.push(...map.regions.map(r=>({...r,areas:r.areas.map(a=>({...a,points:a.points.map(offset)}))})));
   }
   const point=(key,p)=>districts.find(z=>z.d.key===key).point(p);
-  // Short walking connections across the gaps between the three old campuses.
-  layout.links=[
-    [point("west",[721,305]),point("central",[49,308])],
-    [point("central",[566,316]),point("east",[171,384])]
-  ];
+  if(linked){
+    layout.gates.sort((a,b)=>a.x-b.x);
+    layout.links=USTC_CONNECTIONS.map(([a,b])=>{
+      const entry=layout.gates.find(g=>g.id==="site-"+a.zone+"-"+a.id);
+      const exit=layout.gates.find(g=>g.id==="site-"+b.zone+"-"+b.id);
+      entry.otherId=exit.id;exit.otherId=entry.id;
+      const start={x:entry.x,y:entry.y},end={x:exit.x,y:exit.y};
+      if(a.zone!=="central")return [start,end];
+      // Leave the central boulevard tangent to its last bend and flatten
+      // out on the east entrance. Drawing and routing share these samples.
+      const turn=point("central",[589,322]),stop=point("east",[159,386]);
+      const path=[start,point("central",[577,319]),turn];
+      for(let i=1;i<=16;i++){
+        const t=i/16,s=1-t;
+        path.push({
+          x:s*s*s*turn.x+3*s*s*t*(turn.x+65)+3*s*t*t*(stop.x-51)+t*t*t*stop.x,
+          y:s*s*s*turn.y+3*s*s*t*(turn.y+23)+3*s*t*t*stop.y+t*t*t*stop.y
+        });
+      }
+      return [...path,end];
+    });
+  }else{
+    // Old spans are used only to carry stored positions over to the new roads.
+    layout.links=[
+      [point("west",[721,305]),point("central",[49,308])],
+      [point("central",[566,316]),point("east",[171,384])]
+    ];
+  }
   layout.spawn=districts[0].stop;
   return layout;
+}
+
+// This runs only on a detached progress record from an unedited inset map.
+// Indoor coordinates and photo resources live in different coordinate spaces.
+function rebaseInsetProgress(game,old,world) {
+  const grid=createWalkingGrid(world);
+  const group=grid.region[grid.near(world.spawn)];
+  const high=old.districts.find(z=>z.d.key==="gaoxin");
+  const change=key=>USTC_WORLD.offsets[key].map((n,i)=>n-INSET_OFFSETS[key][i]);
+  const westDelta=change("west"),highDelta=change("gaoxin");
+  function move(p){
+    if(!Number.isFinite(p?.x)||!Number.isFinite(p?.y))return;
+    const inset=p.x<high.dx+high.map.width && p.y>=high.point([0,0]).y-WALK_UNIT;
+    const [dx,dy]=inset?highDelta:westDelta;
+    // Preserve the position along a crossing when a game was saved mid-ride.
+    const span=old.links.findIndex(([a,b])=>distanceToSegment(p,a,b)<18);
+    const crossing=span>=0 && !old.borders.some(poly=>pointInPolygon(p,poly));
+    p.x+=dx;p.y+=dy;
+    if(crossing){
+      const path=world.links[span+1];
+      const i=path.findIndex(q=>q.x>=p.x);
+      if(i>0){
+        const a=path[i-1],b=path[i];
+        p.y=a.y+(b.y-a.y)*(p.x-a.x)/(b.x-a.x);
+      }
+    }
+    if(!grid.cost[grid.at(p)]){
+      const i=grid.near(p,group,100);
+      if(i>=0)Object.assign(p,grid.xy(i));
+    }
+  }
+  move(game.player);
+  game.photoSpots.forEach(move);
+  game.life.items.forEach(move);
+  const size=getExplorationGridSize(old.width,old.height);
+  game.life.walked=[...new Set(game.life.walked.map(key=>{
+    const [x,y]=key.split(",").map(Number);
+    if(!Number.isInteger(x)||!Number.isInteger(y))return key;
+    // On the inset, the shared southern edge row belonged to West.
+    const [u,v]=x*size<high.dx+high.map.width && y*size>=high.point([0,0]).y ? highDelta : westDelta;
+    return (x+Math.round(u/size))+","+(y+Math.round(v/size));
+  }))];
 }
 
 function drawUnitedCampus(c,season,hour){
@@ -651,28 +768,128 @@ function drawUnitedCampus(c,season,hour){
   const canvas=document.createElement("canvas");
   canvas.width=layout.width;canvas.height=layout.height;
   const g=canvas.getContext("2d");
-  g.lineJoin=g.lineCap="round";
+  g.lineJoin="round";
+  for(const [i,path] of layout.links.entries())paintRoadBed(g,path,i,season,hour);
   for(const z of layout.districts) {
     const ground=campusRaster(z.map.c,season,hour);
     g.drawImage(ground,z.dx,z.dy);
     ground.width=ground.height=1;
   }
-  for(const line of layout.links) {
-    for(const [w,color] of [[32,"#836e4c"],[28,"#f0cb88"],[19,hour==="night"?"#56636b":"#8d9a97"],[1.5,"#fff2bb"]]){
-      g.setLineDash(w<2?[9,9]:[]);
-      g.strokeStyle=color;g.lineWidth=w;traceShape(g,line,0,false);g.stroke();
+  for(const [i,path] of layout.links.entries())paintCampusLink(g,path,i,season,hour);
+  return canvas;
+}
+
+// The verge goes behind the districts. Square-ended pavement meets the
+// centre of the surveyed road, with a crossing at the change of surface.
+function paintRoadBed(g,path,index,season,hour){
+  const wide=index===0;
+  const lawn={spring:"#aad37f",summer:"#8cbd70",autumn:"#b4c674",winter:"#bacfbd"}[season];
+  g.save();
+  g.lineCap="round";
+  for(const [width,dy,color] of [[0,12,"#648261"],[0,7,"#799763"],[0,0,lawn],[-6,0,"#ffffff18"]]){
+    traceShape(g,path,dy,false);g.lineWidth=(wide?82:58)+width;g.strokeStyle=color;g.stroke();
+  }
+  if(hour!=="day"){
+    g.globalCompositeOperation="source-atop";
+    traceShape(g,path,4,false);g.lineWidth=110;
+    g.strokeStyle={dawn:"#e78a553d",dusk:"#9748665a",night:"#1128489b"}[hour];g.stroke();
+  }
+  g.restore();
+}
+
+function paintCampusLink(target,path,index,season,hour){
+  const first=path[0],last=path.at(-1);
+  const layer=document.createElement("canvas");
+  const x0=Math.floor(first.x)-40,y0=Math.floor(first.y)-112;
+  layer.width=Math.ceil(last.x-x0)+40;layer.height=Math.ceil(last.y-y0)+68;
+  const g=layer.getContext("2d");
+  g.translate(-x0,-y0);
+  const surface=g.createLinearGradient(first.x,0,last.x,0);
+  surface.addColorStop(0,index===0?"#7b929f":"#869899");
+  surface.addColorStop(1,index===2?"#8e8d82":"#869899");
+  g.lineCap="butt";g.lineJoin="round";
+  for(const [width,color] of [[32,"#d5b788"],[26,"#fff0cd"],[24,surface],[1.65,"#fff3c394"]]){
+    g.setLineDash(width<2?[13,17]:[]);
+    traceShape(g,path,0,false);g.lineWidth=width;g.strokeStyle=color;g.stroke();
+  }
+  g.setLineDash([]);
+  const lights=[];
+  for(const side of [1,-1]){
+    const a=side===1?first:last,b=side===1?path[1]:path.at(-2);
+    g.save();g.translate(a.x,a.y);g.rotate(Math.atan2((b.y-a.y)*side,(b.x-a.x)*side));
+    g.fillStyle=surface;g.fillRect(side<0?-18:0,-3,18,6);
+    g.fillStyle="#fff8d9da";
+    for(let y=-10;y<=9;y+=4)g.fillRect(side<0?-14:4,y,10,2.45);
+    // Low brick piers stand to either side; the lane stays open.
+    for(const sign of [-1,1]){
+      const y=sign*19;
+      rounded(g,-4,y,12,4,2,"#1e392d47");
+      rounded(g,-4,y-6,8,10,1,"#876349");
+      rounded(g,-3,y-6,6,8,1,index===0?"#aabbbb":"#d9a376");
+      rounded(g,-5,y-8,10,5,1.4,"#fff1cd");
+      rounded(g,-2.5,y-7,5,3,1,"#557770");
+    }
+    g.restore();
+  }
+  if(index===0){
+    // The longer ride from Gaoxin has its own strip of trees and lamps.
+    const mid=(first.y+last.y)/2;
+    const art=isPhotoImageReady(landscapeArt)?landscapeArt:null;
+    const foliage={spring:[4,1],summer:[0,1],autumn:[5,6],winter:[8,9]}[season];
+    const petals={spring:"#ef9dad",summer:"#fbdb72",autumn:"#ed9065",winter:"#ddebdf"}[season];
+    for(let i=0;i<9;i++){
+      const x=first.x+39+i*(last.x-first.x-78)/8;
+      const light=i===2||i===6;
+      g.fillStyle="#36563048";g.beginPath();g.ellipse(x+4,mid-23,light?6:16,4,0,0,Math.PI*2);g.fill();
+      const sprite=light?13:[foliage[0],1,0,foliage[1],0][i%5];
+      if(art)figureFrame(g,art,4,4,sprite%4,Math.floor(sprite/4),x,mid-22,light?43:43+i%3*5);
+      else if(!light){
+        rounded(g,x-2,mid-38,4,16,1,"#926b44");
+        rounded(g,x-13,mid-55,26,26,13,i%2?"#86a454":"#6d9347");
+      }
+      if(light&&art)lights.push({x:x+9,y:mid-58});
+      rounded(g,x-14,mid+25,28,8,4,"#577644");
+      rounded(g,x-14,mid+23,28,8,4,"#85a44c");
+      if(season==="winter")rounded(g,x-13,mid+22,26,4,2,"#e8f0db");
+      for(let k=0;k<5;k++)rounded(g,x-12+k*5,mid+23+(k+i)%2*2,3,3,1.5,(k+2*i)%3?petals:"#fff0bd");
     }
   }
-  return canvas;
+  if(hour!=="day"){
+    g.globalCompositeOperation="source-atop";
+    g.fillStyle={dawn:"#e78a553d",dusk:"#9748665a",night:"#1128489b"}[hour];
+    g.fillRect(x0,y0,layer.width,layer.height);
+    g.globalCompositeOperation="source-over";
+    if(hour!=="dawn")for(const {x,y} of lights){
+      const glow=g.createRadialGradient(x,y,1,x,y,45);
+      glow.addColorStop(0,"#ffec918c");glow.addColorStop(1,"#ffbd5200");
+      g.fillStyle=glow;g.fillRect(x-45,y-45,90,90);
+      rounded(g,x-3,y-1.5,6,3,1.5,"#fff4bf");
+    }
+  }
+  target.drawImage(layer,x0,y0);
+  layer.width=1;
 }
 
 function currentDistrict(point=state.gameData.player){
   const campus=campusBlueprint();
   if(campus!==USTC_WORLD)return campus;
-  const {districts}=campusFootprints(campus);
-  const zone=districts.find(z=>pointInPolygon(point,z.border)) ||
-    districts.slice().sort((a,b)=>distance(point,a.stop)-distance(point,b.stop))[0];
-  return zone.d;
+  const {districts,gates}=campusFootprints(campus);
+  const zone=districts.find(z=>pointInPolygon(point,z.border));
+  if(zone)return zone.d;
+  // Stops can be far from the boundary. Change district once, near the
+  // middle of the road, using its ends rather than the two bus stops.
+  const gate=gates.reduce((a,b)=>distance(point,a)<distance(point,b)?a:b);
+  return districtForSite(gate.id);
+}
+function campusGate(id){
+  return campusBlueprint()===USTC_WORLD && campusWays() && campusFootprints(USTC_WORLD).gates.find(g=>g.id===id);
+}
+function walkToCampusGate(id){
+  const gate=campusGate(id);
+  if(!gate)return;
+  if(isInsideBuildingView())exitBuilding();
+  setSheet("half");
+  return setMoveTargetFromClick(gate,getStructureRegionById(id));
 }
 function districtForSite(id) {
   return CAMPUS_PLANS.find(d=>id?.startsWith("site-"+d.key+"-"));

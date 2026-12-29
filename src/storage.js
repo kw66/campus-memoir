@@ -448,6 +448,99 @@ async function applyEditorSave(save) {
   }
 }
 
+// A combined map and its pins must change coordinate systems together.
+// Limit this to the stock v4 inset. A custom base or edited collision layer
+// must continue using its own image and coordinates.
+async function upgradeCampusInset(school,edit,game) {
+  const id=school.id,meta=school.mapMeta;
+  if((school.officialId||school.layoutKey)!==USTC_WORLD.id || school.editedBase ||
+    !school.mapImageStored || ![USTC_WORLD.id+".webp",USTC_WORLD.id+".png"].includes(school.mapImageName) ||
+    meta?.width!==4446 || meta.height!==2701 || edit.structureSelections.length)return false;
+  // Two tabs may start up against the same inset. Only adopt the other's
+  // result for a completed stock-map upgrade, never a general save conflict.
+  const resume=async()=>{
+    const list=await getStoreValue(APP_SETTINGS_STORE,"restoreJournal")||loadSchools();
+    const next=list.find(s=>s.id===id);
+    if(!next||next.editedBase||(next.officialId||next.layoutKey)!==USTC_WORLD.id)return false;
+    const world=campusFootprints(USTC_WORLD);
+    if(next.mapMeta?.width!==world.width||next.mapMeta.height!==world.height ||
+      !matchesCampusLayout(world,await getEditData(id)))return false;
+    forgetMapUrls(id);
+    Object.assign(school,next);
+    await refreshCheckpoints();
+    return true;
+  };
+  const upgrade=async()=>{
+    if(await resume())return true;
+    try{return await writeCampusInsetUpgrade(school,edit,game) || resume();}
+    catch(error){
+      if(error.name==="ProgressConflict" && await resume())return true;
+      throw error;
+    }
+  };
+  return navigator.locks ? navigator.locks.request("campus-inset-"+id,upgrade) : upgrade();
+}
+
+async function writeCampusInsetUpgrade(school,edit,game){
+  const id=school.id;
+  const old=makeUnitedCampus(USTC_WORLD,INSET_OFFSETS);
+  if(!matchesCampusLayout(old,edit))return false;
+  const base=await getMapImage(id);
+  if(!base?.size)return false;
+  const size=await readImageNaturalSize(base);
+  if(size.width!==old.width||size.height!==old.height)return false;
+  const world=campusFootprints(USTC_WORLD);
+  const packed=packLocalGame(id,game);
+  rebaseInsetProgress(packed.game,old,world);
+  const labels=new Map(edit.structureRegions.map(r=>[r.id,r]));
+  const nextEdit=normalizeEditData({structureRegions:world.regions.map(r=>{
+    const previous=labels.get(r.id);
+    return previous?{...r,name:previous.name,color:previous.color,createdAt:previous.createdAt}:r;
+  })});
+  await readyLandscape();
+  const canvas=campusRaster(USTC_WORLD);
+  const blob=await canvasToBlob(canvas,"image/webp",.93);
+  canvas.width=1;
+  const name=USTC_WORLD.id+(blob.type==="image/webp"?".webp":".png");
+  const mapMeta=await createMapMetaFromFile(new File([blob],name,{type:blob.type}));
+  if(mapMeta.width!==world.width||mapMeta.height!==world.height)throw new Error("新版校园图未能生成");
+  const next={...school,mapImageName:name,mapMeta,artEdition:CAMPUS_ART_EDITION};
+  await writeTransaction([MAP_IMAGE_STORE,EDIT_DATA_STORE,GAME_DATA_STORE,MEDIA_STORE,BACKUP_STORE,APP_SETTINGS_STORE],tx=>{
+    guardProgress(tx,id,packed.expected);
+    const raw=tx.objectStore(GAME_DATA_STORE).get(id);
+    const geometry=tx.objectStore(EDIT_DATA_STORE).get(id);
+    const backups=tx.objectStore(BACKUP_STORE);
+    const saved=backups.get(id);
+    saved.onsuccess=()=>{
+      // A concurrent editor can change only the structure layer.
+      if(JSON.stringify(normalizeEditData(geometry.result))!==JSON.stringify(edit)){
+        refusedWrites.set(tx,new Error("地图已在另一页修改，请重新进入"));tx.abort();return;
+      }
+      if(saved.result){
+        // An existing undo point can omit the unchanged map. Keep its original
+        // progress and pin it to the old image before replacing that image.
+        if(!(MAP_IMAGE_STORE in saved.result.content)){
+          saved.result.content[MAP_IMAGE_STORE]=base;
+          backups.put(saved.result,id);
+        }
+      }else{
+        backups.put({school,content:{[MAP_IMAGE_STORE]:base,[EDIT_DATA_STORE]:edit,[GAME_DATA_STORE]:raw.result}},id);
+        tx.objectStore(APP_SETTINGS_STORE).put({id,name:school.name,reason:"更新校区道路",at:Date.now(),
+          photos:countPhotos(game)},checkpointMetaKey(id));
+      }
+    };
+    tx.objectStore(MAP_IMAGE_STORE).put(blob,id);
+    tx.objectStore(EDIT_DATA_STORE).put(nextEdit,id);
+    packed.write(tx);
+    journalSchoolChanges(tx,[next]);
+  });
+  forgetMapUrls(id);
+  Object.assign(school,next);
+  await finishSchoolJournal();
+  await refreshCheckpoints();
+  return true;
+}
+
 async function storeEditedMap(school,file) {
   const mapMeta=await createMapMetaFromFile(file);
   if (!mapMeta.width || !mapMeta.height) throw new Error("无法读取地图");

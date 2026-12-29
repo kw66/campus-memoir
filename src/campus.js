@@ -92,7 +92,7 @@ function refreshHome() {
     return `<div class="home-world"><button type="button" class="campus-row" data-story="${c.id}">
       <i class="world-art ${c.theme}"></i><span class="school-name"><b>${c.title}</b><small>${c===USTC_WORLD?"一校四区 · 校车直达":"集美校区 · 三鉴湖"}</small></span>
       <em>${installed?"继续":"出发"}</em>${ink("next")}</button>
-      ${c===USTC_WORLD?`<div class="home-districts">${CAMPUS_PLANS.slice(0,4).map(d=>`<button type="button" data-start="${d.key}">${d.area}</button>`).join("")}</div>`:""}</div>`;
+      ${c===USTC_WORLD?`<div class="home-districts">${USTC_DISTRICTS.map(d=>`<button type="button" data-start="${d.key}">${d.area}</button>`).join("")}</div>`:""}</div>`;
   }).join("");
   back.innerHTML=school?resumeEntry(school):"";
   byId("welcomeTitle").textContent = school ? "换个地方走走" : "从哪里出发？";

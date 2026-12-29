@@ -151,12 +151,15 @@ function renderCampusInteractionHtml(region, building) {
   const candidate=getEntranceLinkCandidate(region);
   const entries=getBuildingEntranceSpots(region.id);
   const canEnter = canStructureUseEntrance(region.type);
+  const gate=!canEnter && campusGate(region.id);
+  const other=gate && getStructureRegionById(gate.otherId);
   const selected=getSelectedBuildingPhotoForEdit(building);
   const intro = building.rooms.length ? `已有 ${building.rooms.length} 处场所 · ${building.rooms.reduce((n,r)=>n+r.people.length,0)} 位人物` :
     `可以去${rule.rooms.slice(0,3).join("、")}逛逛。`;
   return `<section class="memory-page building-entry">
-    ${placeHeading("building",rule.label,"buildingName",name,"建筑名称","buildingPhotoDate",getBuildingPanelDateValue(building),selected?"照片日期":"记录日期")}
+    ${placeHeading(canEnter?"building":"trail",canEnter?rule.label:"校门","buildingName",name,canEnter?"建筑名称":"校门名称","buildingPhotoDate",getBuildingPanelDateValue(building),selected?"照片日期":"记录日期")}
     ${canEnter?`<div class="door-intro">${placeEmblem(rule)}<p>${intro}</p></div>${visitButton(region)}`:
+      other?action("crossCampus","沿路去"+getBuildingDisplayName(other,state.gameData.buildings[other.id]),"trail","main wide",`data-id="${escapeAttr(other.id)}"`):
       `<p class="aside-copy">走到这里，点「打卡」就能记下位置。</p>`}
     ${candidate.canLink?action("linkPhotoSpotEntrance","将当前打卡点设为入口","pin","text"):""}
     ${placePhotos(building,"Building",name)}
@@ -560,6 +563,7 @@ function handleMemoryAction(name,button) {
   if (reading && byId("sheetTabs").offsetHeight && document.body.dataset.sheet!=="full") setSheet("full");
   switch (name) {
     case "visitBuilding": visitBuilding(button.dataset.id); break;
+    case "crossCampus": walkToCampusGate(button.dataset.id); break;
     case "previewPicker": {
       const field=els.gamePanel.querySelector('[data-game-field="newRoomType"]');
       if(!field)break;
